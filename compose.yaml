@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: snaqs
+      POSTGRES_USER: snaqs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-snaqs_local}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U snaqs -d snaqs"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build: .
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login',timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    volumes:
+      - parser_data:/data:ro
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
+    depends_on:
+      db:
+        condition: service_healthy
+  worker:
+    build:
+      context: .
+      dockerfile: parser/Dockerfile
+    init: true
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
+    volumes:
+      - parser_data:/data
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  parser_data:
+  data:
+

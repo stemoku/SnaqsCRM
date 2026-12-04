@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local configuration and database
+.env
+.env.*
+!.env.example
+/snaqs.db
+/snaqs.db-*
+
+# Frontend dependencies and builds
+node_modules/
+/frontend/dist/
+/dist/
+*.tsbuildinfo
+
+# Parser output (CLI and worker)
+links/
+result_output/
+parser.log
+
+# Local editor and OS files
+.idea/
+Thumbs.db
+.DS_Store

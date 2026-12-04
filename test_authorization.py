@@ -1,0 +1,108 @@
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from secrets import token_urlsafe
+from unittest.mock import patch
+
+from fastapi.staticfiles import StaticFiles
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
+from starlette.routing import Mount
+
+import access
+import app as service
+import catalog
+
+
+class CatalogAuthorizationTest(unittest.TestCase):
+    """Проверяет доступ к каталогу на временной SQLite-базе."""
+    def test_route_permissions_and_account_lifecycle(self):
+        """Проверяет маршруты для гостя и пользователя при смене пароля, выходе и отзыве доступа."""
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            db = create_engine(URL.create("sqlite", database=str(root / "test.db")))
+            stack.callback(db.dispose)
+            for module in (catalog, access, service):
+                stack.enter_context(patch.object(module, "engine", db))
+
+            app = service.app
+            if not any(isinstance(route, Mount) for route in app.routes):
+                dist = root / "dist"
+                dist.mkdir()
+                (dist / "index.html").write_text("catalog", encoding="utf-8")
+                (dist / "sw.js").write_text("", encoding="utf-8")
+                stack.enter_context(patch.object(app.router, "routes", list(app.routes)))
+                app.mount("/", StaticFiles(directory=dist, html=True))
+            client = stack.enter_context(TestClient(app, follow_redirects=False))
+
+            routes = [(method, route.path.replace("{bar_id}", "1"))
+                      for route in app.routes for method in sorted(getattr(route, "methods", ())) if route.path != "/login"]
+            routes.extend([("GET", "/"), ("GET", "/sw.js"), ("HEAD", "/sw.js")])
+            temp, personal, replacement = (token_urlsafe(24) for _ in range(3))
+            user = "test-user"
+            access.grant(user, temp)
+
+            def sign_in(password):
+                """Отправляет тестовый запрос входа."""
+                return client.post("/login", json={"username":user, "password":password},
+                                   headers={"x-snaqs-action":"login"})
+
+            def denied_everywhere():
+                """Проверяет отказ API и перенаправление браузера на вход."""
+                for method, path in routes:
+                    with self.subTest(method=method, path=path):
+                        response = client.request(method, path)
+                        self.assertEqual(response.status_code, 303 if path == "/" else 401)
+                        self.assertNotIn("www-authenticate", response.headers)
+                        if method == "GET":
+                            nav = client.get(path, headers={"accept":"text/html"})
+                            self.assertEqual(nav.headers["location"], "/login")
+
+            denied_everywhere()
+            self.assertEqual(client.get("/login").status_code, 200)
+            self.assertEqual(sign_in("incorrect").status_code, 401)
+            self.assertEqual(sign_in(temp).json()["location"], "/account/password")
+            for method, path in routes:
+                if path in ("/account/password","/logout"):
+                    continue
+                response = client.request(method, path)
+                if (method, path) == ("GET", "/"):
+                    self.assertEqual(response.status_code, 303)
+                    self.assertEqual(response.headers["location"], "/account/password")
+                else:
+                    self.assertEqual(response.status_code, 403, (method, path))
+            self.assertEqual(client.get("/account/password").status_code, 200)
+            passwords = {"password": personal, "confirmation": personal}
+            self.assertEqual(client.post("/account/password", json=passwords).status_code, 403)
+            changed = client.post("/account/password", json=passwords,
+                                  headers={"X-Snaqs-Action": "change-password"})
+            self.assertEqual(changed.status_code, 204)
+            denied_everywhere()
+
+            self.assertEqual(sign_in(personal).json()["location"], "/")
+            for method, path in routes:
+                if method in ("GET", "HEAD") and path != "/account/password":
+                    self.assertEqual(client.request(method, path).status_code, 200, path)
+            for method in ("GET", "POST"):
+                self.assertEqual(client.request(method, "/account/password").status_code, 403)
+            bar = client.get("/api/bars").json()["items"][0]
+            url = f"/api/bars/{bar['id']}"
+            self.assertEqual(client.patch(url + "/status", json={"status": catalog.STATUSES[1]}).status_code, 204)
+            self.assertEqual(client.delete(url).status_code, 204)
+
+            old_cookie = client.cookies.get(access.SESSION_COOKIE)
+            self.assertEqual(client.post("/logout", headers={"x-snaqs-action":"logout"}).status_code, 204)
+            self.assertEqual(client.get("/api/bars", headers={"cookie": f"{access.SESSION_COOKIE}={old_cookie}"}).status_code, 401)
+            self.assertEqual(sign_in(personal).status_code, 200)
+            access.reset(user, replacement)
+            denied_everywhere()
+            self.assertEqual(sign_in(replacement).status_code, 200)
+            self.assertEqual(client.get("/api/bars").status_code, 403)
+            access.revoke(user)
+            denied_everywhere()
+
+
+if __name__ == "__main__":
+    unittest.main()

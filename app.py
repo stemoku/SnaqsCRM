@@ -1,0 +1,298 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from parser_jobs import jobs
+from io import BytesIO
+import json
+
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlalchemy import func, select, update
+
+from fastapi.responses import FileResponse, JSONResponse
+
+from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
+from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema
+
+ROOT = Path(__file__).resolve().parent
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """При запуске подготавливает схему базы и загружает исходный каталог при первом импорте."""
+    with engine.begin() as db:
+        prepare_schema(db)
+    yield
+
+
+app = FastAPI(title="Snaqs", lifespan=lifespan)
+app.add_middleware(CatalogAccess)
+
+
+@app.get("/login", include_in_schema=False)
+def login_page():
+    """Отдаёт страницу входа Snaqs."""
+    return FileResponse(ROOT / "login.html", headers={"X-Frame-Options": "DENY"})
+
+
+@app.post("/login", include_in_schema=False)
+def sign_in(request: Request, body: dict):
+    """Проверяет логин и пароль, устанавливает cookie сеанса и возвращает адрес перехода."""
+    if request.headers.get("x-snaqs-action") != "login":
+        raise HTTPException(403)
+    username, password = body.get("username"), body.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise HTTPException(400)
+    result = login(username, password)
+    if result is None:
+        raise HTTPException(401, "Неверный логин или пароль.")
+    token, must_change = result
+    response = JSONResponse({"location": "/account/password" if must_change else "/"})
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        secure=request.url.scheme == "https", samesite="strict")
+    return response
+
+
+@app.post("/logout", include_in_schema=False)
+def sign_out(request: Request):
+    """Завершает текущий сеанс и удаляет cookie из браузера."""
+    if request.headers.get("x-snaqs-action") != "logout":
+        raise HTTPException(403)
+    logout(request.cookies[SESSION_COOKIE])
+    response = Response(status_code=204)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@app.get("/account/password", include_in_schema=False)
+def password_page():
+    """Отдаёт форму замены временного пароля."""
+    return FileResponse(ROOT / "password.html", headers={"X-Frame-Options": "DENY"})
+
+
+@app.post("/account/password", include_in_schema=False)
+def password_change(request: Request, body: dict):
+    """Проверяет подтверждение и сохраняет личный пароль текущего пользователя."""
+    if request.headers.get("x-snaqs-action") != "change-password":
+        raise HTTPException(403)
+    password = body.get("password")
+    if not isinstance(password, str) or password != body.get("confirmation"):
+        raise HTTPException(400, "Введённые пароли не совпадают.")
+    try:
+        changed = finish_change(request.state.password_account, password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not changed:
+        raise HTTPException(409, "Учётная запись изменилась. Войдите заново.")
+    return Response(status_code=204)
+
+
+class ParserRequest(BaseModel):
+    kind: Literal["link", "info"]
+    link_job_id: int | None = None
+
+
+@app.post("/api/parser/jobs", status_code=202)
+def enqueue_parser(body: ParserRequest):
+    """Ставит сбор ссылок или обработку результата указанной задачи в очередь."""
+    with engine.begin() as db:
+        if body.kind == "info":
+            parent = db.scalar(select(jobs.c.id).where(jobs.c.id == body.link_job_id,
+                               jobs.c.kind == "link", jobs.c.status == "succeeded"))
+            if parent is None:
+                raise HTTPException(422, "Выберите завершённый сбор ссылок")
+        elif body.link_job_id is not None:
+            raise HTTPException(422, "Для сбора ссылок исходная задача не требуется")
+        job_id = db.execute(jobs.insert().values(kind=body.kind, link_job_id=body.link_job_id)).inserted_primary_key[0]
+        return {"id": job_id, "status": "queued"}
+
+
+@app.post("/api/parser/jobs/{job_id}/cancel")
+def cancel_parser(job_id: int):
+    """Снимает задачу с очереди или запрашивает остановку процесса."""
+    with engine.begin() as db:
+        state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id).with_for_update())
+        if state is None:
+            raise HTTPException(404, "Задача не найдена")
+        if state in ("queued", "running"):
+            state = "cancelled" if state == "queued" else "cancelling"
+            db.execute(jobs.update().where(jobs.c.id == job_id).values(status=state))
+        return {"id": job_id, "status": state}
+
+
+@app.get("/api/parser/jobs/{job_id}/log")
+def parser_log(job_id: int, download: bool = False):
+    """Возвращает последние 64 КиБ журнала или полный файл задачи."""
+    with engine.connect() as db:
+        job = db.execute(select(jobs).where(jobs.c.id == job_id)).mappings().first()
+    if job is None:
+        raise HTTPException(404, "Задача не найдена")
+    path = Path("/data/jobs") / str(job_id) / "parser.log"
+    try:
+        with path.open("rb") as stream:
+            if download:
+                return FileResponse(path, media_type="text/plain", filename=f"parser-{job_id}.log")
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - 65536))
+            content = stream.read(65536).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        if download:
+            raise HTTPException(404, "Журнал отсутствует")
+        content, size = "", 0
+    return {"job": dict(job), "text": content, "truncated": size > 65536}
+
+
+@app.get("/api/parser/jobs")
+def parser_history():
+    """Возвращает последние сто задач и их состояния."""
+    with engine.connect() as db:
+        recent = select(jobs.c.id).order_by(jobs.c.id.desc()).limit(100)
+        active = jobs.c.status.in_(("queued", "running", "cancelling"))
+        return db.execute(select(jobs).where(active | jobs.c.id.in_(recent)).order_by(jobs.c.id.desc())).mappings().all()
+
+
+VISIBLE = ~bars.c.is_deleted
+
+
+@app.get("/api/filters")
+def filters():
+    """Возвращает статусы и доступные в каталоге станции метро и категории."""
+    with engine.connect() as db:
+        return {"status": STATUSES, "metro": db.scalars(select(sources.c.metro).select_from(sources.join(entries).join(bars)).where(~bars.c.is_deleted).distinct().order_by(sources.c.metro)).all(),
+                "category": db.scalars(select(categories.c.category).join(bars).where(VISIBLE).distinct().order_by(categories.c.category)).all()}
+
+
+def catalog_rows(db, stmt):
+    """Загружает карточки со станциями и категориями для просмотра и экспорта."""
+    rows = [dict(row, categories=[], metros=[]) for row in db.execute(stmt).mappings()]
+    indexed = {row["id"]: row for row in rows}
+    for bar_id, label in db.execute(select(categories).where(categories.c.bar_id.in_(indexed)).order_by(categories.c.category)):
+        indexed[bar_id]["categories"].append(label)
+    links = select(entries.c.bar_id, sources.c.metro).select_from(entries.join(sources))
+    for bar_id, station in db.execute(links.where(entries.c.bar_id.in_(indexed)).order_by(sources.c.metro, entries.c.source)):
+        row = indexed[bar_id]
+        if station not in row["metros"]:
+            row["metros"].append(station)
+    for row in rows:
+        row.pop("identity")
+        row.pop("search_text")
+        row["metro"] = ", ".join(row["metros"])
+    return rows
+
+
+@app.get("/api/bars")
+def list_bars(q: str = "", metro: str = "", category: str = "", status: str = "",
+              rating: float = Query(0, ge=0, le=5), rating_max: float = Query(5, ge=0, le=5), page: int = Query(1, ge=1), map_view: bool = False):
+    """Возвращает страницу таблицы или всю выборку для карты с учётом фильтров."""
+    clauses = [VISIBLE]
+    if not status:
+        clauses.append(bars.c.status.not_in(("Перестал", "Отказался")))
+    elif status != "all":
+        if status not in STATUSES:
+            raise HTTPException(422, "Неизвестный статус")
+        clauses.append(bars.c.status == status)
+    if metro:
+        clauses.append(bars.c.id.in_(select(entries.c.bar_id).select_from(entries.join(sources)).where(sources.c.metro == metro)))
+    if q.strip():
+        clauses.append(bars.c.search_text.contains(q.strip().casefold(), autoescape=True))
+    if category:
+        clauses.append(bars.c.id.in_(select(categories.c.bar_id).where(categories.c.category == category)))
+    if rating > rating_max:
+        raise HTTPException(422, "Минимальный рейтинг превышает максимальный")
+    if rating_max < 5:
+        clauses.append(bars.c.rating <= rating_max)
+    if rating:
+        clauses.append(bars.c.rating >= rating)
+    with engine.begin() as db:
+        total = db.scalar(select(func.count()).select_from(bars).where(*clauses))
+        stmt = select(bars).where(*clauses).order_by(bars.c.search_text, bars.c.id)
+        if not map_view:
+            stmt = stmt.offset((page-1)*25).limit(25)
+        rows = catalog_rows(db, stmt)
+        matching_ids = ([row["id"] for row in rows] if map_view else
+                        db.scalars(select(bars.c.id).where(*clauses)).all())
+        return {"items": rows, "total": total, "page_size": 25, "matching_ids": matching_ids}
+
+
+@app.post("/api/bars/selected")
+def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = False):
+    """Возвращает отмеченные заведения для таблицы или карты."""
+    with engine.connect() as db:
+        stmt = select(bars).where(VISIBLE, bars.c.id.in_(set(ids))).order_by(bars.c.search_text, bars.c.id)
+        matching_ids = db.scalars(stmt.with_only_columns(bars.c.id)).all()
+        if not map_view:
+            stmt = stmt.offset((page - 1) * 25).limit(25)
+        return {"items": catalog_rows(db, stmt), "matching_ids": matching_ids,
+                "total": len(matching_ids), "page_size": 25}
+
+
+@app.post("/api/bars/export")
+def export_bars(ids: list[int]):
+    """Формирует XLSX по выбранным ID, пропуская удалённые заведения."""
+    fields = {"id": "ID", "name": "Заведение", "address": "Адрес", "metro": "Метро",
+              "status": "Статус", "categories": "Категории", "rating": "Рейтинг",
+              "phone": "Телефон", "website": "Сайт", "ypage": "Яндекс Карты",
+              "social": "Соцсети", "opening_hours": "Часы работы",
+              "created_at": "Время добавления (UTC)", "updated_at": "Последнее обновление (UTC)"}
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Бары")
+    sheet.append(list(fields.values()))
+    unique_ids = sorted(set(ids))
+    with engine.connect() as db:
+        for offset in range(0, len(unique_ids), 500):
+            stmt = select(bars).where(VISIBLE, bars.c.id.in_(unique_ids[offset:offset+500])).order_by(bars.c.id)
+            for row in catalog_rows(db, stmt):
+                values = []
+                for key in fields:
+                    value = row[key]
+                    if isinstance(value, list):
+                        value = ", ".join(map(str, value))
+                    elif isinstance(value, dict):
+                        value = json.dumps(value, ensure_ascii=False)
+                    elif key in ("created_at", "updated_at") and value:
+                        value = value.isoformat()
+                    cell = WriteOnlyCell(sheet, value=value)
+                    if isinstance(value, str):
+                        cell.data_type = "s"
+                    values.append(cell)
+                sheet.append(values)
+    output = BytesIO()
+    book.save(output)
+    return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="bars.xlsx"'})
+
+
+class StatusChange(BaseModel):
+    """Новый статус заведения для запроса PATCH."""
+    status: str
+
+
+@app.patch("/api/bars/{bar_id}/status", status_code=204)
+def change_status(bar_id: int, change: StatusChange):
+    """Обновляет статус доступного в каталоге заведения."""
+    if change.status not in STATUSES:
+        raise HTTPException(422, "Неизвестный статус")
+    with engine.begin() as db:
+        result = db.execute(update(bars).where(bars.c.id == bar_id, VISIBLE).values(status=change.status))
+        if not result.rowcount:
+            raise HTTPException(404, "Заведение недоступно")
+    return Response(status_code=204)
+
+
+@app.delete("/api/bars/{bar_id}", status_code=204)
+def remove_bar(bar_id: int):
+    """Помечает заведение удалённым и сохраняет его запись в базе."""
+    with engine.begin() as db:
+        result = db.execute(update(bars).where(bars.c.id == bar_id).values(is_deleted=True))
+        if not result.rowcount:
+            raise HTTPException(404, "Заведение не найдено")
+    return Response(status_code=204)
+
+
+if (ROOT / "dist").exists():
+    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="frontend")
+

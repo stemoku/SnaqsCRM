@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Вход · Snaqs</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f3;color:#20352f;font:16px system-ui}
+header{background:#173c34;color:white;padding:17px 5vw;font-size:24px;font-weight:700}
+main{max-width:400px;margin:9vh auto;padding:28px;background:white;border:1px solid #d9dfd6;border-radius:12px}
+h1{margin:0 0 24px;font-size:30px}label,input,button{display:block;font:inherit}
+input,button{width:100%;padding:11px;border-radius:6px}
+input{border:1px solid #bdcbc1;margin:5px 0 18px}button{background:#173c34;color:white;border:0;cursor:pointer}
+[role=alert]{color:#922d27}p:empty{display:none}
+</style>
+<header>Snaqs</header>
+<main><h1>Вход в каталог</h1>
+<form method="post">
+<label>Логин<input id="username" autocomplete="username" maxlength="128" required autofocus></label>
+<label>Пароль<input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+<button>Войти</button>
+<p role="alert"></p>
+</form></main>
+<script>
+const form = document.querySelector('form');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = form.querySelector('button');
+  const error = form.querySelector('[role=alert]');
+  button.disabled = true;
+  error.textContent = '';
+  try {
+    const res = await fetch('/login', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Snaqs-Action':'login'},
+      body:JSON.stringify({username:form.querySelector('#username').value,password:form.querySelector('#password').value})
+    });
+    if(res.ok) location.replace((await res.json()).location);
+    else error.textContent = res.status === 401 ? 'Неверный логин или пароль.' : 'Не удалось войти. Повторите попытку.';
+  } catch {error.textContent = 'Нет связи с сервером.'}
+  finally {button.disabled = false;}
+});
+</script>
+</html>
