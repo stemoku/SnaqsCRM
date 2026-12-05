@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated
 from parser_jobs import checks, jobs
 from io import BytesIO
 import json
@@ -8,22 +8,22 @@ import json
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
 from fastapi.responses import FileResponse, JSONResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
-from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema
+from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
+from models import BarImport, ImportText, ParserRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
 
 
 @asynccontextmanager
 async def lifespan(app):
-    """При запуске подготавливает схему базы и загружает исходный каталог при первом импорте."""
+    """При запуске подготавливает схему базы."""
     with engine.begin() as db:
         prepare_schema(db)
     yield
@@ -89,11 +89,6 @@ def password_change(request: Request, body: dict):
     if not changed:
         raise HTTPException(409, "Учётная запись изменилась. Войдите заново.")
     return Response(status_code=204)
-
-
-class ParserRequest(BaseModel):
-    kind: Literal["link", "info", "verify"]
-    link_job_id: int | None = None
 
 
 @app.post("/api/parser/jobs", status_code=202)
@@ -228,6 +223,18 @@ def list_bars(q: str = "", metro: str = "", category: str = "", status: str = ""
         return {"items": rows, "total": total, "page_size": 25, "matching_ids": matching_ids}
 
 
+@app.post("/api/bars/import")
+def import_bars(body: Annotated[list[BarImport], Body(min_length=1)],
+                source: Annotated[ImportText, Query()], metro: Annotated[ImportText, Query()]):
+    """Добавляет новые бары и обновляет переданные поля существующих карточек."""
+    rows = (bar.model_dump(by_alias=True, exclude_unset=True, exclude_none=True) for bar in body)
+    try:
+        count = upsert_rows(source, metro, rows)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"imported": count}
+
+
 @app.post("/api/bars/selected")
 def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = False):
     """Возвращает отмеченные заведения для таблицы или карты."""
@@ -274,11 +281,6 @@ def export_bars(ids: list[int]):
     book.save(output)
     return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="bars.xlsx"'})
-
-
-class StatusChange(BaseModel):
-    """Новый статус заведения для запроса PATCH."""
-    status: str
 
 
 @app.patch("/api/bars/{bar_id}/status", status_code=204)

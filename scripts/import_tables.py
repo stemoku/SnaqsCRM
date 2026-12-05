@@ -1,4 +1,4 @@
-"""Пакетный импорт выгрузок московских станций в базу Snaqs."""
+"""Пакетный импорт выгрузок московских станций для локального тестирования."""
 
 import argparse
 import re
@@ -21,9 +21,9 @@ def main():
     if not directory.is_dir():
         parser.error(f"Каталог не найден: {directory}")
     files = sorted(p for p in directory.iterdir()
-                   if p.is_file() and p.suffix.lower() in (".xlsx", ".csv", ".json") and station_name(p))
+                   if p.is_file() and p.suffix.lower() in (".csv", ".json") and station_name(p))
     if not files:
-        parser.error("Не найдены файлы «Москва Метро <станция>»")
+        parser.error("Не найдены файлы CSV или JSON «Москва Метро <станция>»")
     errors = imported = skipped = 0
     for path in files:
         try:

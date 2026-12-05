@@ -7,7 +7,6 @@ import re
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from openpyxl import load_workbook
 from sqlalchemy import (JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String,
                         Table, create_engine, delete, insert, inspect, select, text, update)
 
@@ -39,7 +38,7 @@ FIELDS = "ID name address website opening_hours ypage rating phone social catego
 
 
 def read_rows(path):
-    """Последовательно читает строки из JSON, активного листа XLSX или CSV в UTF-8, включая заголовки."""
+    """Последовательно читает строки из JSON или CSV в UTF-8, включая заголовки."""
     if path.suffix.lower() == ".json":
         records = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(records, list):
@@ -49,19 +48,13 @@ def read_rows(path):
             if not isinstance(record, dict) or not set(FIELDS).issubset(record):
                 raise ValueError("Некорректные поля карточки в JSON")
             yield [record[key] for key in FIELDS]
-    elif path.suffix.lower() == ".xlsx":
-        book = load_workbook(path, read_only=True, data_only=True)
-        try:
-            yield from book.active.values
-        finally:
-            book.close()
     elif path.suffix.lower() == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as stream:
             sample = stream.read(8192).splitlines()[0]
             stream.seek(0)
             yield from csv.reader(stream, dialect=csv.Sniffer().sniff(sample, delimiters=",;\t"))
     else:
-        raise ValueError("Поддерживаются JSON, XLSX и CSV")
+        raise ValueError("Поддерживаются JSON и CSV")
 
 
 def structured(value, kind):
@@ -91,7 +84,7 @@ def venue_identity(name, address, url, source, source_id):
         match = re.search(r"/org/(?:[^/]+/)?([0-9]+)/?$", link.path)
         if match:
             return "yandex:" + match[1]
-    if address:
+    if name and address:
         return "address:" + json.dumps([" ".join(v.casefold().split()) for v in (name, address)], ensure_ascii=False)
     return "source:" + json.dumps([source, source_id], ensure_ascii=False)
 
@@ -151,31 +144,33 @@ def prepare_schema(db):
 
 
 def import_file(path, metro, only_new=False):
-    """Заменяет связи одного файла за транзакцию, сохраняя карточки и ручные пометки."""
-    metro = metro.strip()
-    if not metro:
-        raise ValueError("Укажите станцию метро")
-    with engine.begin() as db:
-        prepare_schema(db)
-        source = db.scalar(select(sources.c.name).where(sources.c.name == path.name))
-        if source and only_new:
-            return
-        if source:
-            db.execute(delete(entries).where(entries.c.source == path.name))
-            db.execute(update(sources).where(sources.c.name == path.name).values(metro=metro))
-        else:
-            db.execute(insert(sources).values(name=path.name, metro=metro))
-        skipped = 0
-        seen = set()
+    """Читает файл и передаёт карточки в общий импорт каталога."""
+    def records():
         rows = read_rows(path)
         headers = [str(v).strip() for v in next(rows, ())]
         missing = set(FIELDS) - set(headers)
         if missing:
             raise ValueError(f"Отсутствуют столбцы: {', '.join(sorted(missing))}")
         for number, values in enumerate(rows, 2):
-            if not any(v is not None and v != "" for v in values):
-                continue
-            row = dict(zip(headers, values))
+            if any(v is not None and v != "" for v in values):
+                yield number, dict(zip(headers, values))
+
+    return import_rows(path.name, metro, records(), only_new)
+
+
+def import_rows(source, metro, rows, only_new=False):
+    """Заменяет связи одного источника за транзакцию, сохраняя карточки и ручные пометки."""
+    metro = metro.strip()
+    if not metro:
+        raise ValueError("Укажите станцию метро")
+    with engine.begin() as db:
+        prepare_schema(db)
+        if not save_source(db, source, metro, only_new):
+            return
+        db.execute(delete(entries).where(entries.c.source == source))
+        skipped = 0
+        seen = set()
+        for number, row in rows:
             name = str(row["name"] or "").strip()
             if not name:
                 skipped += 1
@@ -194,18 +189,95 @@ def import_file(path, metro, only_new=False):
             if key in seen:
                 raise ValueError(f"Строка {number}: повторяется ID {key}")
             seen.add(key)
-            identity = venue_identity(name, address, row["ypage"], path.name, key)
+            identity = venue_identity(name, address, row["ypage"], source, key)
             bar_id = db.scalar(select(bars.c.id).where(bars.c.identity == identity))
             if bar_id is None:
                 bar_id = db.execute(insert(bars).values(**entry, identity=identity)).inserted_primary_key[0]
             else:
                 db.execute(update(bars).where(bars.c.id == bar_id).values(**entry))
-                db.execute(delete(categories).where(categories.c.bar_id == bar_id))
-            db.execute(insert(entries).values(source=path.name, source_id=key, bar_id=bar_id))
-            for category in dict.fromkeys(structured(row["categories"], list)):
-                db.execute(insert(categories).values(bar_id=bar_id, category=category))
+            db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
+            replace_categories(db, bar_id, structured(row["categories"], list))
 
         return len(seen), skipped
+
+
+def save_source(db, source, metro, only_new=False):
+    """Создаёт источник или обновляет его станцию."""
+    old_metro = db.scalar(select(sources.c.metro).where(sources.c.name == source))
+    if old_metro is None:
+        db.execute(insert(sources).values(name=source, metro=metro))
+    elif only_new:
+        return False
+    elif old_metro != metro:
+        db.execute(update(sources).where(sources.c.name == source).values(metro=metro))
+    return True
+
+
+def replace_categories(db, bar_id, labels):
+    """Сохраняет список категорий без повторов."""
+    db.execute(delete(categories).where(categories.c.bar_id == bar_id))
+    for label in dict.fromkeys(labels):
+        db.execute(insert(categories).values(bar_id=bar_id, category=label))
+
+
+def save_imported_bar(db, bar, values, identity, source, key, number):
+    """Сохраняет карточку и пересчитывает поиск и ключ при правке её названия, адреса или ссылки."""
+    labels = values.pop("categories", None)
+    if bar is None:
+        if "name" not in values:
+            raise ValueError(f"Строка {number}: для нового бара требуется название")
+        defaults = {"address": "", "phone": [], "social": [], "opening_hours": {}}
+        values = {**defaults, **values}
+        search_text = f"{values['name']} {values['address']}".casefold()
+        bar_id = db.execute(insert(bars).values(**values, identity=identity,
+                                                search_text=search_text)).inserted_primary_key[0]
+    else:
+        bar_id = bar["id"]
+        if {"name", "address", "ypage"}.intersection(values):
+            name = values.get("name", bar["name"])
+            address = values.get("address", bar["address"]) or ""
+            ypage = values.get("ypage", bar["ypage"])
+            new_identity = venue_identity(name, address, ypage, source, key)
+            if new_identity != bar["identity"]:
+                duplicate = db.scalar(select(bars.c.id).where(bars.c.identity == new_identity))
+                if duplicate is not None:
+                    raise ValueError(f"Строка {number}: название, адрес или ссылка соответствуют другой карточке")
+                values["identity"] = new_identity
+            values["search_text"] = f"{name} {address}".casefold()
+        if values or labels:
+            db.execute(update(bars).where(bars.c.id == bar_id).values(**values))
+    if labels:
+        replace_categories(db, bar_id, labels)
+    return bar_id
+
+
+def upsert_rows(source, metro, rows):
+    """Добавляет новые карточки и обновляет только непустые поля переданных баров."""
+    with engine.begin() as db:
+        prepare_schema(db)
+        save_source(db, source, metro)
+        seen = set()
+        for number, row in enumerate(rows, 1):
+            key = str(row["ID"])
+            if key in seen:
+                raise ValueError(f"Строка {number}: повторяется ID {key}")
+            seen.add(key)
+            values = {field: value for field, value in row.items()
+                      if field != "ID" and value not in (None, "", [], {})}
+            identity = venue_identity(values.get("name"), values.get("address"), values.get("ypage"), source, key)
+            link = (entries.c.source == source, entries.c.source_id == key)
+            linked = db.execute(select(bars).join(entries).where(*link)).mappings().one_or_none()
+            bar = linked
+            if linked is None or (identity.startswith("yandex:") and linked["identity"].startswith("yandex:")
+                                  and identity != linked["identity"]):
+                # Номера строк в выгрузках парсера могут меняться между запусками.
+                bar = db.execute(select(bars).where(bars.c.identity == identity)).mappings().one_or_none()
+            bar_id = save_imported_bar(db, bar, values, identity, source, key, number)
+            if linked is None:
+                db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
+            elif linked["id"] != bar_id:
+                db.execute(update(entries).where(*link).values(bar_id=bar_id))
+        return len(seen)
 
 
 if __name__ == "__main__":
