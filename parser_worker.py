@@ -31,6 +31,8 @@ def run_parser(job, db):
     if job.kind == "link":
         (directory / "metro_stations.json").symlink_to(PARSERS / "metro_stations.json")
         args = ["link_parser.py", "bar"]
+    elif job.kind == "verify":
+        args = ["verify_bars.py", str(job.id)]
     else:
         links = DATA / str(job.link_job_id) / "links"
         if not (links / "bar").is_dir():

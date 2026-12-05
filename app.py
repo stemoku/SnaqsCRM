@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from parser_jobs import jobs
+from parser_jobs import checks, jobs
 from io import BytesIO
 import json
 
@@ -92,7 +92,7 @@ def password_change(request: Request, body: dict):
 
 
 class ParserRequest(BaseModel):
-    kind: Literal["link", "info"]
+    kind: Literal["link", "info", "verify"]
     link_job_id: int | None = None
 
 
@@ -143,7 +143,17 @@ def parser_log(job_id: int, download: bool = False):
         if download:
             raise HTTPException(404, "Журнал отсутствует")
         content, size = "", 0
-    return {"job": dict(job), "text": content, "truncated": size > 65536}
+    report = {}
+    if job["kind"] == "verify":
+        with engine.connect() as db:
+            counts = dict(db.execute(select(checks.c.result, func.count()).where(
+                checks.c.job_id == job_id).group_by(checks.c.result)).all())
+            findings = db.execute(select(checks.c.bar_id, bars.c.name, bars.c.address, checks.c.url,
+                                         checks.c.result, checks.c.reason).select_from(checks.join(bars))
+                                  .where(checks.c.job_id == job_id, checks.c.result != "found")
+                                  .order_by(checks.c.result, bars.c.name)).mappings().all()
+            report = {"counts": counts, "findings": findings}
+    return {"job": dict(job), "text": content, "truncated": size > 65536, **report}
 
 
 @app.get("/api/parser/jobs")

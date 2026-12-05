@@ -1,14 +1,15 @@
 import {useEffect, useState} from "react";
 
-type Job = {id:number,kind:"info"|"link",status:string,link_job_id:number|null,created_at:string,error:string|null};
+type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,created_at:string,error:string|null};
 const states:Record<string,string> = {
   queued:"В очереди", running:"Выполняется", cancelling:"Останавливается",
   succeeded:"Завершена", failed:"Ошибка", cancelled:"Прервана"
 };
+const titles={info:"Сбор карточек",link:"Сбор ссылок",verify:"Актуализация баров"};
 const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
-type LogPage = {job:Job,text:string,truncated:boolean};
+type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:{bar_id:number,name:string,address:string|null,url:string|null,result:string,reason:string}[]};
 
 function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
   const [log,setLog]=useState<LogPage|null>(null);
@@ -37,8 +38,14 @@ function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
   },[id,request]);
   return <section><button onClick={back}>К списку задач</button>
     <h2>Задача № {id}</h2>
-    {log && <p>{log.job.kind==="link"?"Сбор ссылок":"Сбор карточек"} · {states[log.job.status]}</p>}
+    {log && <p>{titles[log.job.kind]} · {states[log.job.status]}</p>}
     {log?.job.error && <p>{log.job.error}</p>}
+    {log?.counts && <section><h3>Результаты проверки</h3>
+      <p>Карточка доступна: {log.counts.found || 0} · Возможно закрыты: {log.counts.candidate || 0} · Не удалось проверить: {log.counts.unknown || 0}</p>
+      {!!log.findings?.length && <div className="scroll"><table><thead><tr><th>Бар</th><th>Результат</th><th>Основание для перепроверки</th></tr></thead>
+        <tbody>{log.findings.map(row=><tr key={row.bar_id}><td>{row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.name} ↗</a>:row.name}<small>№ {row.bar_id} · {row.address}</small></td>
+        <td>{row.result==="candidate"?"Возможно закрыт":"Не удалось проверить"}</td><td>{row.reason}</td></tr>)}</tbody></table></div>}
+    </section>}
     <h3>Журнал выполнения</h3>
     {failed && <p role="alert">Не удалось загрузить журнал. Повторяем запрос…</p>}
     {log?.text ? <>
@@ -52,6 +59,7 @@ function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
 export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>Promise<Response>}){
   const [opened,setOpened]=useState<number|null>(null);
   const [jobs,setJobs] = useState<Job[]|null>(null);
+  const [kind,setKind] = useState<Job["kind"]>("link");
   const [source,setSource] = useState("");
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -91,23 +99,31 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
   }
   if(opened!==null) return <JobLog key={opened} id={opened} request={request} back={()=>setOpened(null)}/>;
   const sources=jobs?.filter(j=>j.kind==="link" && j.status==="succeeded") || [];
+  const canLaunch = !busy && (kind !== "info" || sources.some(job=>String(job.id)===source));
   return <section>
-    <div className="selection job-actions">
-      <button disabled={busy} onClick={()=>submit(endpoint,{kind:"link"})}>Собрать ссылки</button>
-      <label>Завершённый сбор ссылок
-        <select value={source} onChange={e=>setSource(e.target.value)}>
-          <option value="">Выберите задачу</option>
-          {sources.map(j=><option key={j.id} value={j.id}>№ {j.id}</option>)}
+    <form className="selection job-actions" onSubmit={event=>{
+      event.preventDefault();
+      if(canLaunch) submit(endpoint,kind==="info"?{kind,link_job_id:Number(source)}:{kind});
+    }}>
+      <label>Тип задачи
+        <select value={kind} onChange={e=>setKind(e.target.value as Job["kind"])}>
+          {(["link","info","verify"] as const).map(type=><option key={type} value={type}>{titles[type]}</option>)}
         </select>
       </label>
-      <button disabled={busy || !source} onClick={()=>submit(endpoint,{kind:"info",link_job_id:Number(source)})}>Собрать карточки</button>
-    </div>
+      {kind==="info" && <label>Завершённый сбор ссылок
+        <select required value={source} onChange={e=>setSource(e.target.value)}>
+          <option value="">{jobs && !sources.length?"Нет завершённых сборов":"Выберите задачу"}</option>
+          {sources.map(j=><option key={j.id} value={j.id}>№ {j.id}</option>)}
+        </select>
+      </label>}
+      <button type="submit" disabled={!canLaunch}>Запустить</button>
+    </form>
     {error && <p role="alert">{error}</p>}
     {offline && <p role="status">Не удалось обновить статусы. Повторяем запрос…</p>}
     {jobs?.length ? <div className="scroll"><table><thead><tr>
       {["№","Задача","Создана","Статус","Действие"].map(title=><th key={title}>{title}</th>)}
     </tr></thead><tbody>{jobs.map(job=><tr key={job.id}>
-      <td><button className="name" aria-label={`Открыть задачу № ${job.id}`} onClick={()=>setOpened(job.id)}>№ {job.id}</button></td><td>{job.kind==="link"?"Сбор ссылок":"Сбор карточек по задаче № "+job.link_job_id}</td>
+      <td><button className="name" aria-label={`Открыть задачу № ${job.id}`} onClick={()=>setOpened(job.id)}>№ {job.id}</button></td><td>{job.kind==="info"?"Сбор карточек по задаче № "+job.link_job_id:titles[job.kind]}</td>
       <td>{new Date(job.created_at).toLocaleString("ru-RU")}</td>
       <td>{states[job.status] || job.status}{job.error && <small>{job.error}</small>}</td>
       <td>{["queued","running"].includes(job.status) && <button disabled={busy} onClick={()=>{

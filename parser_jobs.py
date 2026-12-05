@@ -9,3 +9,11 @@ jobs = Table("parser_jobs", metadata,
              Column("status", String, nullable=False, server_default="queued"),
              Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
              Column("error", String))
+
+
+checks = Table("venue_checks", metadata,
+               Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True),
+               Column("bar_id", ForeignKey("venues.id"), primary_key=True),
+               Column("result", String, nullable=False),
+               Column("reason", String, nullable=False),
+               Column("url", String))
