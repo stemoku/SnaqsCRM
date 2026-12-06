@@ -262,35 +262,65 @@ def replace_categories(db, bar_id, labels):
         db.execute(insert(categories).values(bar_id=bar_id, category=label))
 
 
+def nonempty_bar_fields(row):
+    return {field: value for field, value in row.items()
+            if field != "ID" and value not in (None, "", [], {})}
+
+
+def update_bar_fields(db, bar, values):
+    """Обновляет поля карточки, поиск и категории в одной транзакции."""
+    labels = values.pop("categories", None)
+    if "name" in values or "address" in values:
+        name = values.get("name", bar["name"])
+        address = values.get("address", bar["address"]) or ""
+        values["search_text"] = f"{name} {address}".casefold()
+    if values or labels:
+        db.execute(update(bars).where(bars.c.id == bar["id"]).values(**values))
+    if labels:
+        replace_categories(db, bar["id"], labels)
+
+
+def refresh_verified_bar(db, bar_id, verified_url, card):
+    """Обновляет существующий бар, пока он привязан к проверенной организации."""
+    lock_catalog(db)
+    bar = db.execute(select(bars).where(bars.c.id == bar_id, ~bars.c.is_deleted)
+                     .with_for_update()).mappings().one_or_none()
+    org_id = yandex_org_id(verified_url)
+    if bar is None or org_id is None or yandex_org_id(bar["ypage"]) != org_id:
+        return False
+    values = {field: value for field, value in nonempty_bar_fields(card).items()
+              if field != "ypage" and (field in FIELDS or field == "rating_count")}
+    update_bar_fields(db, bar, values)
+    return True
+
+
 def save_imported_bar(db, bar, values, identity, source, key, number):
     """Сохраняет карточку и пересчитывает поиск и ключ при правке её названия, адреса или ссылки."""
-    labels = values.pop("categories", None)
     if bar is None:
         if "name" not in values:
             raise ValueError(f"Строка {number}: для нового бара требуется название")
+        labels = values.pop("categories", None)
         defaults = {"address": "", "phone": [], "social": [], "opening_hours": {}}
         values = {**defaults, **values}
         search_text = f"{values['name']} {values['address']}".casefold()
         bar_id = db.execute(insert(bars).values(**values, identity=identity,
                                                 search_text=search_text)).inserted_primary_key[0]
-    else:
-        bar_id = bar["id"]
-        if {"name", "address", "ypage"}.intersection(values):
-            name = values.get("name", bar["name"])
-            address = values.get("address", bar["address"]) or ""
-            ypage = values.get("ypage", bar["ypage"])
-            new_identity = venue_identity(name, address, ypage, source, key)
-            if new_identity != bar["identity"]:
-                duplicate = db.scalar(select(bars.c.id).where(bars.c.identity == new_identity))
-                if duplicate is not None:
-                    raise ValueError(f"Строка {number}: название, адрес или ссылка соответствуют другой карточке")
-                values["identity"] = new_identity
-            values["search_text"] = f"{name} {address}".casefold()
-        if values or labels:
-            db.execute(update(bars).where(bars.c.id == bar_id).values(**values))
-    if labels:
-        replace_categories(db, bar_id, labels)
-    return bar_id
+        if labels:
+            replace_categories(db, bar_id, labels)
+        return bar_id
+
+    if {"name", "address", "ypage"}.intersection(values):
+        name = values.get("name", bar["name"])
+        address = values.get("address", bar["address"]) or ""
+        ypage = values.get("ypage", bar["ypage"])
+        new_identity = venue_identity(name, address, ypage, source, key)
+        if new_identity != bar["identity"]:
+            duplicate = db.scalar(select(bars.c.id).where(bars.c.identity == new_identity))
+            if duplicate is not None:
+                raise ValueError(f"Строка {number}: название, адрес или ссылка соответствуют другой карточке")
+            values["identity"] = new_identity
+    update_bar_fields(db, bar, values)
+    return bar["id"]
 
 
 def upsert_rows(source, metro, rows, *, schema_ready=False):
@@ -308,8 +338,7 @@ def upsert_rows(source, metro, rows, *, schema_ready=False):
             if key in seen:
                 raise ValueError(f"Строка {number}: повторяется ID {key}")
             seen.add(key)
-            values = {field: value for field, value in row.items()
-                      if field != "ID" and value not in (None, "", [], {})}
+            values = nonempty_bar_fields(row)
             identity = venue_identity(values.get("name"), values.get("address"), values.get("ypage"), source, key)
             link = (entries.c.source == source, entries.c.source_id == key)
             linked = db.execute(select(bars).join(entries).where(*link)).mappings().one_or_none()

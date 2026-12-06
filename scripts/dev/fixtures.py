@@ -31,6 +31,10 @@ VERIFY_RESULTS = {
     CLUB["ypage"]: ("unknown", "Демо: карточка не распознана"),
     NEW["ypage"]: ("found", "Демо: карточка доступна"),
 }
+VERIFIED_CARDS = {
+    SHARED["ypage"]: {**SHARED, "rating": 4.9, "rating_count": 1280},
+    NEW["ypage"]: NEW,
+}
 
 
 def source_name(station):

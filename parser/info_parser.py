@@ -133,19 +133,9 @@ class Parser:
                         EC.presence_of_element_located((By.CSS_SELECTOR, 'h1.orgpage-header-view__header'))
                     )
                     soup = BeautifulSoup(self.driver.page_source, "lxml")
-                    name = self.soup_parser.get_name(soup)
-                    address = self.soup_parser.get_address(soup)
-                    website = self.soup_parser.get_website(soup)
-                    opening_hours = self.soup_parser.get_opening_hours(soup)
                     ypage = self.driver.current_url
-                    rating = self.soup_parser.get_rating(soup)
-                    social = self.soup_parser.get_social(soup)
-                    phone = self.soup_parser.get_phone(soup)
-                    categories = self.soup_parser.get_categories(soup)
-                    data = json_pattern.into_json(
-                        len(outputs) + 1, name, address, website, opening_hours, ypage, rating,
-                        phone, social, categories, rating_count=self.soup_parser.get_rating_count(soup),
-                    )
+                    data = json_pattern.read_card(self.soup_parser, soup, len(outputs) + 1, ypage)
+                    name = data['name']
                     if save_to_catalog:
                         org_id = yandex_org_id(ypage)
                         if org_id is None:

@@ -7,8 +7,8 @@ from pathlib import Path
 from time import sleep
 
 from catalog import engine, upsert_rows
-from fixtures import PARSED_CARDS, VERIFY_RESULTS, source_name
-from parser_jobs import checks, verification_bars
+from fixtures import PARSED_CARDS, VERIFIED_CARDS, VERIFY_RESULTS, source_name
+from parser_jobs import save_verification_result, verification_bars
 
 
 def pause(message):
@@ -53,7 +53,8 @@ def verify_cards(job_id):
         pause(f"Проверяю {bar.name}")
         result, reason = VERIFY_RESULTS.get(bar.ypage, ("unknown", "Демо: нет тестового результата"))
         with engine.begin() as db:
-            db.execute(checks.insert().values(job_id=job_id, bar_id=bar.id, result=result, reason=reason, url=bar.ypage))
+            reason = save_verification_result(db, job_id, bar.id, bar.ypage, result, reason,
+                                              details=VERIFIED_CARDS.get(bar.ypage))
         print(f"{bar.name} | {reason}")
 
 

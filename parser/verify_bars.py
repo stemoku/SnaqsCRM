@@ -1,15 +1,19 @@
-"""Проверка существующих карточек без изменения каталога."""
+"""Проверка и обновление существующих карточек по Яндекс Картам."""
 import re
 import sys
 from time import monotonic
 from urllib.parse import urlsplit
 
+from bs4 import BeautifulSoup
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from catalog import engine
-from parser_jobs import checks, verification_bars
+from models import BarImport
+from parser_jobs import save_verification_result, verification_bars
+from soup_parser import SoupContentParser
 from utils.browser import create_chrome_driver
+from utils.json_pattern import read_card
 from utils.progress import logger, reason
 
 
@@ -82,15 +86,29 @@ def inspect_card(driver, url):
         return "unknown", "Карточка не распознана или ссылка ведёт в другое место"
 
 
+def read_verified_details(driver, parser, bar_id, url):
+    """Читает данные из уже открытой карточки проверенной организации."""
+    current_url = driver.current_url
+    soup = BeautifulSoup(driver.page_source, "lxml")
+    if card_url(current_url) != url or card_url(driver.current_url) != url:
+        raise ValueError("Открылась другая организация")
+    card = read_card(parser, soup, bar_id, current_url)
+    if not card["name"].strip():
+        raise ValueError("Не удалось прочитать название заведения")
+    return BarImport.model_validate(card).model_dump(by_alias=True, exclude_none=True)
+
+
 def main(job_id):
-    """Сохраняет результат каждой проверки отдельно, включая частичный запуск."""
+    """Сохраняет результат и изменения каждой карточки отдельно."""
     with engine.connect() as db:
         venues = verification_bars(db, job_id)
     driver = None
+    parser = SoupContentParser()
     logger.info("Актуализация | заведений к проверке: %d", len(venues))
     try:
         for index, bar in enumerate(venues, 1):
             url = card_url(bar.ypage)
+            details = None
             logger.info("%d/%d | №%d | %s", index, len(venues), bar.id, bar.name)
             if url:
                 if driver is None:
@@ -98,13 +116,16 @@ def main(job_id):
                     driver.set_page_load_timeout(30)
                 try:
                     result, message = inspect_card(driver, url)
+                    if result == "found":
+                        details = read_verified_details(driver, parser, bar.id, url)
                 except WebDriverException as exc:
                     result, message = "unknown", reason(exc)[:400]
+                except ValueError as exc:
+                    result, message = "unknown", f"Не удалось прочитать данные карточки: {reason(exc)}"[:400]
             else:
                 result, message = "unknown", "Нет прямой ссылки на организацию в Яндекс Картах"
             with engine.begin() as db:
-                db.execute(checks.insert().values(job_id=job_id, bar_id=bar.id, result=result,
-                                                  reason=message, url=url))
+                message = save_verification_result(db, job_id, bar.id, url, result, message, details=details)
             logger.info("№%d | %s", bar.id, message)
     finally:
         if driver is not None:

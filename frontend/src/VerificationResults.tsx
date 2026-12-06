@@ -22,7 +22,11 @@ export function VerificationResults({jobId,finished,counts,findings,request,open
   const [error,setError] = useState("");
   const barRequest = useRef<AbortController|null>(null);
   const base = "/api/parser/jobs/"+jobId;
-  const selection = findings.filter(row=>!row.is_deleted && selected.has(row.bar_id)).map(row=>row.bar_id);
+  const issues = findings.filter(row=>row.result==="candidate" || row.result==="unknown");
+  const needsReview = (row:VerificationFinding)=>!row.is_deleted && row.decision===null && row.newer_job_id===null;
+  const pendingIssues = issues.filter(needsReview);
+  const history = issues.filter(row=>!needsReview(row));
+  const selection = pendingIssues.filter(row=>selected.has(row.bar_id)).map(row=>row.bar_id);
 
   useEffect(()=>()=>barRequest.current?.abort(),[]);
 
@@ -82,10 +86,15 @@ export function VerificationResults({jobId,finished,counts,findings,request,open
     }
   }
 
+  function barName(row:VerificationFinding){
+    return row.is_deleted?row.name:<button type="button" className="name" disabled={pending}
+      onClick={()=>void showBar(row.bar_id)}>{row.name}</button>;
+  }
+
   return <section><h3>Результаты проверки</h3>
     <p>Карточка доступна: {counts.found || 0} · Возможно закрыты: {counts.candidate || 0} · Не удалось проверить: {counts.unknown || 0}</p>
     {error && <p role="alert">{error}</p>}
-    {!!findings.length && <>
+    {pendingIssues.length>0 ? <>
       <div className="selection">
         <button disabled={!finished || pending || !selection.length} onClick={()=>void recheck()}>
           Перепроверить выбранные{selection.length>0 && ` (${selection.length})`}
@@ -93,11 +102,11 @@ export function VerificationResults({jobId,finished,counts,findings,request,open
       </div>
       <div className="scroll"><table><thead><tr>
         <th aria-label="Выбор"></th><th>Бар</th><th>Результат</th><th>Основание</th><th>Решение</th>
-      </tr></thead><tbody>{findings.map(row=>{
-        const canReview = finished && row.result==="candidate" && !row.decision && !row.is_deleted && !row.newer_job_id;
+      </tr></thead><tbody>{pendingIssues.map(row=>{
+        const canReview = finished && row.result==="candidate";
         return <tr key={row.bar_id}>
           <td className="pick-cell"><input type="checkbox" aria-label={`Перепроверить «${row.name}»`}
-            checked={!row.is_deleted && selected.has(row.bar_id)} disabled={!finished || pending || row.is_deleted}
+            checked={selected.has(row.bar_id)} disabled={!finished || pending}
             onChange={e=>{
               const checked=e.target.checked;
               setSelected(previous=>{
@@ -106,15 +115,10 @@ export function VerificationResults({jobId,finished,counts,findings,request,open
                 return next;
               });
             }}/></td>
-          <td>{row.is_deleted?row.name:<button type="button" className="name" disabled={pending}
-            onClick={()=>void showBar(row.bar_id)}>{row.name}</button>}
+          <td>{barName(row)}
             <small>№ {row.bar_id}{row.address && ` · ${row.address}`}</small></td>
           <td>{resultLabels[row.result]}</td><td>{row.reason}</td>
           <td className="review-cell">
-            {row.is_deleted?"Удалён из каталога":row.decision==="rejected"?"Удаление отклонено":null}
-            {row.newer_job_id!==null && <button type="button" onClick={()=>openJob(row.newer_job_id!)}>
-              Новый результат № {row.newer_job_id}
-            </button>}
             {canReview && <div className="review-actions">
               <button type="button" disabled={pending} onClick={()=>void decide(row,"rejected")}>Отклонить удаление</button>
               <button type="button" disabled={pending} onClick={()=>void decide(row,"confirmed")}>Подтвердить удаление</button>
@@ -122,6 +126,17 @@ export function VerificationResults({jobId,finished,counts,findings,request,open
           </td>
         </tr>;
       })}</tbody></table></div>
-    </>}
+    </> : finished && <p>В отчёте нет баров, требующих перепроверки.</p>}
+    {history.length>0 && <details>
+      <summary>История решений и обновлений ({history.length})</summary>
+      <ul>{history.map(row=><li key={row.bar_id}>
+        {barName(row)}
+        {row.is_deleted?" · Удалён из каталога":row.decision==="rejected"?" · Удаление отклонено":null}
+        {row.newer_job_id!==null && <> <button type="button" onClick={()=>openJob(row.newer_job_id!)}>
+          Новый результат № {row.newer_job_id}
+        </button></>}
+        <small>{row.reason}</small>
+      </li>)}</ul>
+    </details>}
   </section>;
 }

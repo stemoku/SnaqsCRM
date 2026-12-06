@@ -74,13 +74,8 @@ class SoupContentParser(object):
             return []
 
     def get_rating(self, soup_content):
-        rating = ""
-        try:
-            for data in soup_content.find_all("span", {"class": "business-summary-rating-badge-view__rating-text"}):
-                rating += data.getText()
-            return rating
-        except Exception:
-            return ""
+        badge = soup_content.select_one(".business-summary-rating-badge-view__rating-text")
+        return badge.get_text(strip=True) if badge else ""
 
     def get_rating_count(self, soup_content):
         """Читает количество оценок организации из разметки или подписи рейтинга."""

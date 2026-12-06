@@ -1,42 +1,37 @@
 def into_json(org_id, name, address, website, opening_hours, ypage,
               rating, phone, social, categories, *, rating_count=None):
-    """ Шаблон файла OUTPUT.json"""
-
-    opening_hours_new = []
-    days = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su']
-
-    # Проверка opening_hours на отсутствие одного их рабочих дней
-    # Создается отдельный список (opening_hours_new) с полученными значениями
-    # Далее он проверяется на отсутствие того или иного рабочего дня
-    # На индекс отсутствующего элемента вставляется значение  "   выходной"
-    for day in opening_hours:
-        opening_hours_new.append(day[:2].lower())
-    for i in days:
-        if i not in opening_hours_new:
-            opening_hours.insert(days.index(i), '   выходной')
-
-    data_grabbed = {
+    """Формирует карточку для записи в каталог или выгрузки в JSON."""
+    return {
         "ID": org_id,
         "name": name,
         "address": address,
         "website": website,
-
-        "opening_hours":
-            {
-                "mon": opening_hours[0][3:],
-                "tue": opening_hours[1][3:],
-                "wed": opening_hours[2][3:],
-                "thu": opening_hours[3][3:],
-                "fri": opening_hours[4][3:],
-                "sat": opening_hours[5][3:],
-                "sun": opening_hours[6][3:]
-            },
+        "opening_hours": normalize_opening_hours(opening_hours),
         "ypage": ypage,
         "rating": rating,
         "rating_count": rating_count,
         "phone": phone,
         "social": social,
         "categories": categories,
-
     }
-    return data_grabbed
+
+
+def normalize_opening_hours(opening_hours):
+    """Сохраняет пустое расписание, если карта не показала часы работы."""
+    days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    weekdays = {day[:2]: day for day in days}
+    observed = {}
+    for value in opening_hours or ():
+        parts = (value or "").split(maxsplit=1)
+        if len(parts) == 2 and parts[0][:2].lower() in weekdays:
+            observed[weekdays[parts[0][:2].lower()]] = parts[1].strip()
+    return {day: observed.get(day, "выходной") for day in days} if observed else {}
+
+
+def read_card(parser, soup, org_id, ypage):
+    """Читает общие поля для сбора карточек и актуализации."""
+    return into_json(
+        org_id, parser.get_name(soup), parser.get_address(soup), parser.get_website(soup),
+        parser.get_opening_hours(soup), ypage, parser.get_rating(soup), parser.get_phone(soup),
+        parser.get_social(soup), parser.get_categories(soup), rating_count=parser.get_rating_count(soup),
+    )

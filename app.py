@@ -209,9 +209,8 @@ def parser_log(job_id: int, download: bool = False):
             results = select(checks.c.bar_id, bars.c.name, bars.c.address, checks.c.url,
                              checks.c.result, checks.c.reason, bars.c.is_deleted, check_reviews.c.decision,
                              newer_job.scalar_subquery().label("newer_job_id")
-                             ).select_from(checks.join(bars).outerjoin(check_reviews)).where(checks.c.job_id == job_id)
-            if job["recheck_of"] is None:
-                results = results.where(checks.c.result != "found")
+                             ).select_from(checks.join(bars).outerjoin(check_reviews)).where(
+                                 checks.c.job_id == job_id, checks.c.result.in_(("candidate", "unknown")))
             findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
     return {"job": dict(job), "text": content, "truncated": size > 65536, **report}

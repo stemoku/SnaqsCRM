@@ -2,7 +2,7 @@
 from calendar import monthrange
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, func, select, text
-from catalog import bars, metadata
+from catalog import bars, metadata, refresh_verified_bar
 
 ACTIVE_JOB_STATUSES = ("queued", "running", "cancelling")
 SCHEDULE_KINDS = ("link", "info", "verify")
@@ -73,6 +73,17 @@ def verification_bars(db, job_id):
     if db.scalar(targets.limit(1)) is not None:
         query = query.where(bars.c.id.in_(targets))
     return db.execute(query.order_by(bars.c.id)).all()
+
+
+def save_verification_result(db, job_id, bar_id, url, result, message, *, details=None):
+    """Сохраняет итог проверки вместе с обновлением карточки, если её удалось прочитать."""
+    if result == "found" and details is not None:
+        if refresh_verified_bar(db, bar_id, url, details):
+            message = f"{message}. Данные обновлены"
+        else:
+            result, message = "unknown", "Бар удалён или его ссылка изменилась во время проверки"
+    db.execute(checks.insert().values(job_id=job_id, bar_id=bar_id, result=result, reason=message, url=url))
+    return message
 
 
 def schedule_slot(now):
