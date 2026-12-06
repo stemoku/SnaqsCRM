@@ -6,11 +6,9 @@ import sys
 from pathlib import Path
 from time import sleep
 
-from sqlalchemy import select
-
-from catalog import bars, engine, upsert_rows
+from catalog import engine, upsert_rows
 from fixtures import PARSED_CARDS, VERIFY_RESULTS, source_name
-from parser_jobs import checks
+from parser_jobs import checks, verification_bars
 
 
 def pause(message):
@@ -50,8 +48,7 @@ def collect_cards():
 
 def verify_cards(job_id):
     with engine.connect() as db:
-        records = db.execute(select(bars.c.id, bars.c.name, bars.c.ypage)
-                             .where(~bars.c.is_deleted).order_by(bars.c.id)).all()
+        records = verification_bars(db, job_id)
     for bar in records:
         pause(f"Проверяю {bar.name}")
         result, reason = VERIFY_RESULTS.get(bar.ypage, ("unknown", "Демо: нет тестового результата"))

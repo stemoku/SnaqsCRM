@@ -1,8 +1,8 @@
 """Задачи парсинга для основного сервиса и воркера."""
 from calendar import monthrange
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, func, select, text
-from catalog import metadata
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, func, select, text
+from catalog import bars, metadata
 
 ACTIVE_JOB_STATUSES = ("queued", "running", "cancelling")
 SCHEDULE_KINDS = ("link", "info", "verify")
@@ -22,6 +22,18 @@ checks = Table("venue_checks", metadata,
                Column("result", String, nullable=False),
                Column("reason", String, nullable=False),
                Column("url", String))
+
+check_reviews = Table("venue_check_reviews", metadata,
+                      Column("job_id", Integer, primary_key=True),
+                      Column("bar_id", Integer, primary_key=True),
+                      Column("decision", String, nullable=False),
+                      ForeignKeyConstraint(("job_id", "bar_id"), ("venue_checks.job_id", "venue_checks.bar_id")))
+
+recheck_targets = Table("venue_recheck_targets", metadata,
+                        Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True),
+                        Column("bar_id", Integer, primary_key=True),
+                        Column("source_job_id", Integer, nullable=False),
+                        ForeignKeyConstraint(("source_job_id", "bar_id"), ("venue_checks.job_id", "venue_checks.bar_id")))
 
 schedules = Table("parser_schedules", metadata,
                   Column("kind", String, primary_key=True),
@@ -47,6 +59,20 @@ def active_job_id(db):
 
 def successful_link_jobs():
     return select(jobs.c.id).where(jobs.c.kind == "link", jobs.c.status == "succeeded")
+
+
+def job_records():
+    recheck_of = select(recheck_targets.c.source_job_id).where(recheck_targets.c.job_id == jobs.c.id).limit(1)
+    return select(jobs, recheck_of.scalar_subquery().label("recheck_of"))
+
+
+def verification_bars(db, job_id):
+    """Выбирает каталог целиком либо набор баров для перепроверки."""
+    targets = select(recheck_targets.c.bar_id).where(recheck_targets.c.job_id == job_id)
+    query = select(bars.c.id, bars.c.name, bars.c.ypage).where(~bars.c.is_deleted)
+    if db.scalar(targets.limit(1)) is not None:
+        query = query.where(bars.c.id.in_(targets))
+    return db.execute(query.order_by(bars.c.id)).all()
 
 
 def schedule_slot(now):

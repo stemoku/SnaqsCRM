@@ -1,7 +1,9 @@
 import {useEffect, useState} from "react";
 import {ParserSchedules} from "./ParserSchedules";
+import {VerificationResults, type VerificationFinding} from "./VerificationResults";
+import type {Bar} from "./main";
 
-type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,created_at:string,error:string|null};
+type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,recheck_of:number|null,created_at:string,error:string|null};
 const states:Record<string,string> = {
   queued:"Запускается", running:"Выполняется", cancelling:"Останавливается",
   succeeded:"Завершена", failed:"Ошибка", cancelled:"Прервана"
@@ -11,12 +13,25 @@ const titles={info:"Сбор карточек",link:"Сбор ссылок",veri
 const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
-type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:{bar_id:number,name:string,address:string|null,url:string|null,result:string,reason:string}[]};
+type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[]};
 
-function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
+function CancelJobButton({job,busy,cancel}:{job:Job,busy:boolean,cancel:()=>void}){
+  if(job.status!=="queued" && job.status!=="running") return null;
+  return <button type="button" disabled={busy} onClick={()=>{
+    if(window.confirm("Прервать задачу № "+job.id+"?")) cancel();
+  }}>{job.status==="queued"?"Отменить запуск":"Прервать"}</button>;
+}
+
+function JobLog({id,request,back,open,openBar,catalogRevision}:{
+  id:number,request:RequestFn,back:()=>void,open:(id:number)=>void,openBar:(bar:Bar)=>void,catalogRevision:number,
+}){
   const [log,setLog]=useState<LogPage|null>(null);
   const [failed,setFailed]=useState(false);
+  const [revision,setRevision]=useState(0);
+  const [stopping,setStopping]=useState(false);
+  const [cancelFailed,setCancelFailed]=useState(false);
   useEffect(()=>{
+    if(stopping) return;
     const controller=new AbortController();
     let timer:number;
     async function refresh(){
@@ -37,17 +52,35 @@ function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
     }
     refresh();
     return ()=>{controller.abort();window.clearTimeout(timer)};
-  },[id,request]);
+  },[id,request,revision,stopping,catalogRevision]);
+
+  async function cancel(){
+    setStopping(true);setCancelFailed(false);
+    try{
+      const response=await request(endpoint+"/"+id+"/cancel",{method:"POST"});
+      if(!response.ok) throw new Error();
+      const result:{status:Job["status"]}=await response.json();
+      setLog(current=>current && {...current,job:{...current.job,status:result.status}});
+    }catch{
+      setCancelFailed(true);
+    }finally{
+      setStopping(false);setRevision(n=>n+1);
+    }
+  }
+
   return <section><button onClick={back}>К списку задач</button>
-    <h2>Задача № {id}</h2>
-    {log && <p>{titles[log.job.kind]} · {states[log.job.status]}</p>}
+    <div className="head"><h2>Задача № {id}</h2>
+      {log && <CancelJobButton job={log.job} busy={stopping} cancel={()=>void cancel()}/>}
+    </div>
+    {log && <p role="status">{log.job.recheck_of===null?titles[log.job.kind]:"Перепроверка баров"} · {states[log.job.status]}</p>}
+    {cancelFailed && <p role="alert">Не удалось отменить задачу. Повторите попытку.</p>}
+    {log?.job.recheck_of!=null && <button onClick={()=>open(log.job.recheck_of!)}>Исходная задача № {log.job.recheck_of}</button>}
     {log?.job.error && <p>{log.job.error}</p>}
-    {log?.counts && <section><h3>Результаты проверки</h3>
-      <p>Карточка доступна: {log.counts.found || 0} · Возможно закрыты: {log.counts.candidate || 0} · Не удалось проверить: {log.counts.unknown || 0}</p>
-      {!!log.findings?.length && <div className="scroll"><table><thead><tr><th>Бар</th><th>Результат</th><th>Основание для перепроверки</th></tr></thead>
-        <tbody>{log.findings.map(row=><tr key={row.bar_id}><td>{row.url?<a href={row.url} target="_blank" rel="noreferrer">{row.name} ↗</a>:row.name}<small>№ {row.bar_id} · {row.address}</small></td>
-        <td>{row.result==="candidate"?"Возможно закрыт":"Не удалось проверить"}</td><td>{row.reason}</td></tr>)}</tbody></table></div>}
-    </section>}
+    {log?.counts && <VerificationResults jobId={id} finished={!activeStatuses.has(log.job.status)}
+      counts={log.counts} findings={log.findings ?? []} request={request} openJob={open} openBar={openBar}
+      refresh={()=>setRevision(n=>n+1)} updateReview={(barId,review)=>setLog(current=>current && ({
+        ...current,findings:current.findings?.map(row=>row.bar_id===barId?{...row,...review}:row),
+      }))}/>}
     <h3>Журнал выполнения</h3>
     {failed && <p role="alert">Не удалось загрузить журнал. Повторяем запрос…</p>}
     {log?.text ? <>
@@ -58,7 +91,7 @@ function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
   </section>;
 }
 
-export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>Promise<Response>}){
+export function ParserJobs({request,openBar,catalogRevision}:{request:RequestFn,openBar:(bar:Bar)=>void,catalogRevision:number}){
   const [opened,setOpened]=useState<number|null>(null);
   const [jobs,setJobs] = useState<Job[]|null>(null);
   const [kind,setKind] = useState<Job["kind"]>("link");
@@ -101,7 +134,8 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
       setChecking(true);setBusy(false);
     }
   }
-  if(opened!==null) return <JobLog key={opened} id={opened} request={request} back={()=>setOpened(null)}/>;
+  if(opened!==null) return <JobLog key={opened} id={opened} request={request} back={()=>setOpened(null)}
+    open={setOpened} openBar={openBar} catalogRevision={catalogRevision}/>;
   const sources=jobs?.filter(j=>j.kind==="link" && j.status==="succeeded") || [];
   const active = jobs?.find(job=>activeStatuses.has(job.status));
   const canLaunch = jobs!==null && !busy && !checking && !offline && !active
@@ -131,12 +165,10 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
     {jobs?.length ? <div className="scroll"><table><thead><tr>
       {["№","Задача","Создана","Статус","Действие"].map(title=><th key={title}>{title}</th>)}
     </tr></thead><tbody>{jobs.map(job=><tr key={job.id}>
-      <td><button className="name" aria-label={`Открыть задачу № ${job.id}`} onClick={()=>setOpened(job.id)}>№ {job.id}</button></td><td>{job.kind==="info"?"Сбор карточек по задаче № "+job.link_job_id:titles[job.kind]}</td>
+      <td><button className="name" aria-label={`Открыть задачу № ${job.id}`} onClick={()=>setOpened(job.id)}>№ {job.id}</button></td><td>{job.kind==="info"?"Сбор карточек по задаче № "+job.link_job_id:job.recheck_of!==null?"Перепроверка по задаче № "+job.recheck_of:titles[job.kind]}</td>
       <td>{new Date(job.created_at).toLocaleString("ru-RU")}</td>
       <td>{states[job.status] || job.status}{job.error && <small>{job.error}</small>}</td>
-      <td>{["queued","running"].includes(job.status) && <button disabled={busy} onClick={()=>{
-        if(window.confirm("Прервать задачу № "+job.id+"?")) submit(endpoint+"/"+job.id+"/cancel");
-      }}>{job.status==="queued"?"Отменить запуск":"Прервать"}</button>}</td>
+      <td><CancelJobButton job={job} busy={busy} cancel={()=>void submit(endpoint+"/"+job.id+"/cancel")}/></td>
     </tr>)}</tbody></table></div> : <p>{jobs?"Задач пока нет.":"Загрузка задач…"}</p>}
   </section>;
 }

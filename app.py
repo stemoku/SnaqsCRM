@@ -1,8 +1,8 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
-from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, active_job_id, checks, jobs,
-                         lock_job_start, schedules, successful_link_jobs)
+from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, active_job_id, check_reviews, checks,
+                         job_records, jobs, lock_job_start, recheck_targets, schedules, successful_link_jobs)
 from io import BytesIO
 import json
 
@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
 from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
-from models import BarImport, ImportText, ParserKind, ParserRequest, ParserSchedule, StatusChange
+from models import BarImport, CheckDecision, ImportText, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
 
@@ -123,11 +123,67 @@ def cancel_parser(job_id: int):
         return {"id": job_id, "status": state}
 
 
+def require_finished_verification(db, job_id):
+    state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id, jobs.c.kind == "verify"))
+    if state is None:
+        raise HTTPException(404, "Задача актуализации не найдена")
+    if state in ACTIVE_JOB_STATUSES:
+        raise HTTPException(409, "Дождитесь завершения актуализации")
+
+
+@app.post("/api/parser/jobs/{job_id}/results/{bar_id}/decision")
+def review_verification_result(job_id: int, bar_id: int, body: CheckDecision):
+    """Подтверждает мягкое удаление или оставляет бар в каталоге по результату актуализации."""
+    with engine.begin() as db:
+        lock_job_start(db)
+        require_finished_verification(db, job_id)
+        result = db.scalar(select(checks.c.result).where(checks.c.job_id == job_id, checks.c.bar_id == bar_id))
+        if result is None:
+            raise HTTPException(404, "У бара нет результата в этой задаче")
+        if result != "candidate":
+            raise HTTPException(422, "Решение доступно для результата «Возможно закрыт»")
+        deleted = db.scalar(select(bars.c.is_deleted).where(bars.c.id == bar_id).with_for_update())
+        previous = db.scalar(select(check_reviews.c.decision).where(
+            check_reviews.c.job_id == job_id, check_reviews.c.bar_id == bar_id))
+        if previous == body.decision:
+            return {"decision": previous, "is_deleted": deleted}
+        if previous is not None or deleted:
+            raise HTTPException(409, "По этому результату уже принято решение или бар удалён")
+        newer = db.scalar(select(checks.c.job_id).where(checks.c.bar_id == bar_id, checks.c.job_id > job_id).limit(1))
+        if newer is not None:
+            raise HTTPException(409, "У бара есть более свежий результат актуализации")
+        if body.decision == "confirmed":
+            mark_bar_deleted(db, bar_id)
+            deleted = True
+        db.execute(check_reviews.insert().values(job_id=job_id, bar_id=bar_id, decision=body.decision))
+        return {"decision": body.decision, "is_deleted": deleted}
+
+
+@app.post("/api/parser/jobs/{job_id}/recheck", status_code=202)
+def recheck_bars(job_id: int, body: RecheckRequest):
+    """Принимает перепроверку выбранных баров из отчёта актуализации."""
+    with engine.begin() as db:
+        lock_job_start(db)
+        require_finished_verification(db, job_id)
+        active_id = active_job_id(db)
+        if active_id is not None:
+            raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
+        selected = set(body.bar_ids)
+        available = set(db.scalars(select(checks.c.bar_id).join(bars).where(
+            checks.c.job_id == job_id, checks.c.bar_id.in_(selected), VISIBLE)))
+        if available != selected:
+            raise HTTPException(422, "Перепроверить можно только доступные бары из этого отчёта")
+        recheck_id = db.execute(jobs.insert().values(kind="verify")).inserted_primary_key[0]
+        db.execute(recheck_targets.insert(), [{"job_id": recheck_id, "bar_id": bar_id, "source_job_id": job_id}
+                                              for bar_id in sorted(selected)])
+        return {"id": recheck_id, "status": "queued"}
+
+
 @app.get("/api/parser/jobs/{job_id}/log")
 def parser_log(job_id: int, download: bool = False):
     """Возвращает последние 64 КиБ журнала или полный файл задачи."""
     with engine.connect() as db:
-        job = db.execute(select(jobs).where(jobs.c.id == job_id)).mappings().first()
+        job = db.execute(job_records().where(jobs.c.id == job_id)).mappings().first()
     if job is None:
         raise HTTPException(404, "Задача не найдена")
     path = Path("/data/jobs") / str(job_id) / "parser.log"
@@ -147,10 +203,16 @@ def parser_log(job_id: int, download: bool = False):
         with engine.connect() as db:
             counts = dict(db.execute(select(checks.c.result, func.count()).where(
                 checks.c.job_id == job_id).group_by(checks.c.result)).all())
-            findings = db.execute(select(checks.c.bar_id, bars.c.name, bars.c.address, checks.c.url,
-                                         checks.c.result, checks.c.reason).select_from(checks.join(bars))
-                                  .where(checks.c.job_id == job_id, checks.c.result != "found")
-                                  .order_by(checks.c.result, bars.c.name)).mappings().all()
+            newer_check = checks.alias("newer_check")
+            newer_job = select(func.max(newer_check.c.job_id)).where(
+                newer_check.c.bar_id == checks.c.bar_id, newer_check.c.job_id > checks.c.job_id)
+            results = select(checks.c.bar_id, bars.c.name, bars.c.address, checks.c.url,
+                             checks.c.result, checks.c.reason, bars.c.is_deleted, check_reviews.c.decision,
+                             newer_job.scalar_subquery().label("newer_job_id")
+                             ).select_from(checks.join(bars).outerjoin(check_reviews)).where(checks.c.job_id == job_id)
+            if job["recheck_of"] is None:
+                results = results.where(checks.c.result != "found")
+            findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
     return {"job": dict(job), "text": content, "truncated": size > 65536, **report}
 
@@ -161,7 +223,7 @@ def parser_history():
     with engine.connect() as db:
         recent = select(jobs.c.id).order_by(jobs.c.id.desc()).limit(100)
         active = jobs.c.status.in_(ACTIVE_JOB_STATUSES)
-        return db.execute(select(jobs).where(active | jobs.c.id.in_(recent)).order_by(jobs.c.id.desc())).mappings().all()
+        return db.execute(job_records().where(active | jobs.c.id.in_(recent)).order_by(jobs.c.id.desc())).mappings().all()
 
 
 @app.get("/api/parser/schedules")
@@ -321,12 +383,15 @@ def change_status(bar_id: int, change: StatusChange):
     return Response(status_code=204)
 
 
+def mark_bar_deleted(db, bar_id):
+    return db.execute(update(bars).where(bars.c.id == bar_id).values(is_deleted=True)).rowcount
+
+
 @app.delete("/api/bars/{bar_id}", status_code=204)
 def remove_bar(bar_id: int):
     """Помечает заведение удалённым и сохраняет его запись в базе."""
     with engine.begin() as db:
-        result = db.execute(update(bars).where(bars.c.id == bar_id).values(is_deleted=True))
-        if not result.rowcount:
+        if not mark_bar_deleted(db, bar_id):
             raise HTTPException(404, "Заведение не найдено")
     return Response(status_code=204)
 

@@ -17,6 +17,14 @@ class ParserRequest(BaseModel):
     link_job_id: int | None = None
 
 
+class CheckDecision(BaseModel):
+    decision: Literal["confirmed", "rejected"]
+
+
+class RecheckRequest(BaseModel):
+    bar_ids: list[Annotated[StrictInt, Field(gt=0)]] = Field(min_length=1)
+
+
 class ParserSchedule(BaseModel):
     """Настройки автоматического запуска для одного типа задач."""
     enabled: bool

@@ -92,6 +92,9 @@ function App(){
     }catch{setExportError("Не удалось скачать Excel. Повторите попытку.")}
     finally{setExporting(false)}
   }
+  function openBar(bar:Bar){
+    setEditError("");setDetail(bar);
+  }
   async function editBar(bar:Bar, status?:string){
     if(status === undefined && !window.confirm(`Удалить «${bar.name}»? Бар исчезнет из каталога. Запись сохранится в базе с пометкой об удалении.`)) return;
     setSaving(true);
@@ -134,6 +137,22 @@ function App(){
   },[appliedFilters,page,retry,view,selectedIds,tasks]);
   function change(key:keyof typeof defaults,value:string){setFilters(current=>({...current,[key]:value}))}
   useEffect(()=>{
+    if(!tasks || !detail || options.status.length) return;
+    const controller=new AbortController();
+    async function loadStatuses(){
+      try{
+        const response=await catalogFetch("/api/filters",{signal:controller.signal});
+        if(!response.ok) throw new Error();
+        const data:typeof options=await response.json();
+        if(!controller.signal.aborted) setOptions(data);
+      }catch{
+        if(!controller.signal.aborted) setEditError("Не удалось загрузить список статусов.");
+      }
+    }
+    void loadStatuses();
+    return ()=>controller.abort();
+  },[tasks,detail,options.status.length]);
+  useEffect(()=>{
     if(!detail)return;
     const dialog=document.querySelector<HTMLDialogElement>("dialog");
     dialog?.showModal();
@@ -152,7 +171,7 @@ function App(){
         <button aria-pressed={!tasks && view==="map"} onClick={()=>{setTasks(false);if(view!=="map"){setResult(null);setView("map")}}}>Карта</button>
         <button aria-pressed={tasks} onClick={()=>setTasks(true)}>Задачи</button>
       </div></div>
-    {tasks?<ParserJobs request={catalogFetch}/>:<>
+    {tasks?<ParserJobs request={catalogFetch} openBar={openBar} catalogRevision={retry}/>:<>
     <section aria-label="Фильтры"><form className="tools" onSubmit={e=>{e.preventDefault();setShowSelected(false);setAppliedFilters(filters);setPage(1)}}>
       <label>Поиск<input type="search" placeholder="Название или адрес" value={filters.q} onChange={e=>change("q",e.target.value)}/></label>
       {(["metro","category"] as const).map(key=><label key={key}>{key==="metro"?"Метро":"Категория"}
@@ -195,13 +214,14 @@ function App(){
       <button disabled={!selected.size || exporting} onClick={downloadBars}>{exporting?"Подготовка Excel…":"Скачать Excel"}</button>
       {exportError && <span role="alert">{exportError}</span>}
     </section>
-    {result && view==="map" && <BarMap bars={result.items} onSelect={bar=>{setEditError("");setDetail(bar)}}/>}
+    {result && view==="map" && <BarMap bars={result.items} onSelect={openBar}/>}
     {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг","Оценок","Телефон"].map(x=><th key={x}>{x}</th>)}</tr></thead>
-    <tbody>{result.items.map(b=><tr key={b.id}><td className="pick-cell"><input type="checkbox" aria-label={`Выбрать «${b.name}»`} checked={selected.has(b.id)} onChange={e=>selectBars([b.id],e.target.checked)}/></td><td><button className="name" onClick={()=>{setEditError("");setDetail(b)}}>{b.name}</button><small>{b.address}</small></td>
+    <tbody>{result.items.map(b=><tr key={b.id}><td className="pick-cell"><input type="checkbox" aria-label={`Выбрать «${b.name}»`} checked={selected.has(b.id)} onChange={e=>selectBars([b.id],e.target.checked)}/></td><td><button className="name" onClick={()=>openBar(b)}>{b.name}</button><small>{b.address}</small></td>
     <td>{b.status}</td><td><span className="metro">М</span> {b.metro}</td><td>{b.categories.map(x=><span className="tag" key={x}>{x}</span>)}</td>
     <td className="score">{b.rating!==null?"★ "+b.rating.toFixed(1).replace(".",","):"—"}</td><td>{b.rating_count?.toLocaleString("ru-RU") ?? "—"}</td><td>{b.phone.join(", ") || "—"}</td></tr>)}</tbody></table></div> :
     <div className="empty">{showSelected?"Нет выбранных баров.":"Заведений с такими параметрами нет. Измените фильтры или поисковый запрос."}</div>)}
     {result && view==="table" && result.total>result.page_size && <Pagination page={page} total={Math.ceil(result.total/result.page_size)} onChange={setPage}/>}
+    </>}
     {detail && <dialog aria-labelledby="venue" onCancel={e=>{if(saving)e.preventDefault();else setDetail(null)}}><div className="head"><h2 id="venue">{detail.name}</h2><button disabled={saving} aria-label="Закрыть карточку" onClick={()=>setDetail(null)}>×</button></div>
     <label className="pick"><input type="checkbox" checked={selected.has(detail.id)} onChange={e=>selectBars([detail.id],e.target.checked)}/>Выбрать бар</label>
     <p>{detail.address} · м. {detail.metro}</p><dl>
@@ -212,12 +232,11 @@ function App(){
     <dt>Часы работы</dt><dd>{Object.entries(detail.opening_hours).map(([d,h])=><div key={d}>{days[d] || d} · {h}</div>)}{!Object.keys(detail.opening_hours).length && "—"}</dd>
     <dt>Время добавления</dt><dd>{formatTimestamp(detail.created_at)}</dd>
     <dt>Последнее обновление</dt><dd>{formatTimestamp(detail.updated_at)}</dd></dl>
-    <label>Статус бара<select value={detail.status} disabled={saving} onChange={e=>editBar(detail,e.target.value)}>
-      {options.status.map(x=><option key={x}>{x}</option>)}
+    <label>Статус бара<select value={detail.status} disabled={saving || !options.status.length} onChange={e=>editBar(detail,e.target.value)}>
+      {(options.status.length?options.status:[detail.status]).map(x=><option key={x}>{x}</option>)}
     </select></label>
     <button className="remove" disabled={saving} onClick={()=>editBar(detail)}>Удалить бар</button>
     {editError && <p role="alert">{editError}</p>}</dialog>}
-    </>}
     </main></>
 }
 createRoot(document.getElementById("root")!).render(<App/>);

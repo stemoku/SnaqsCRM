@@ -1,19 +1,22 @@
 """Проверка существующих карточек без изменения каталога."""
 import re
 import sys
+from time import monotonic
 from urllib.parse import urlsplit
 
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
-from sqlalchemy import select
-
-from catalog import bars, engine
-from parser_jobs import checks
+from catalog import engine
+from parser_jobs import checks, verification_bars
 from utils.browser import chrome_options
 from utils.progress import logger, reason
+
+
+CLOSURE_MESSAGES = ("больше не работает", "организация закрыта навсегда", "закрыто навсегда",
+                    "организация не найдена", "такой организации нет")
 
 
 def card_url(raw):
@@ -30,16 +33,19 @@ def card_url(raw):
         return None
 
 
-def classify(text, same_card, has_title):
+def classify(text, same_card, has_title, working_statuses=()):
     """Отличает явное закрытие от режима работы и ошибок загрузки."""
-    lines = {line.strip().casefold() for line in text.splitlines()}
     if any(marker in text.casefold() for marker in ("подтвердите, что вы", "вы не робот", "captcha")):
         return "unknown", "Карта запросила проверку пользователя"
-    for label in ("больше не работает", "организация закрыта навсегда", "закрыто навсегда",
-                  "организация не найдена", "такой организации нет"):
-        if same_card and label in lines:
+    if not same_card:
+        return None
+    messages = {" ".join(status.casefold().split()) for status in working_statuses}
+    if not has_title:
+        messages.update(line.strip().casefold() for line in text.splitlines())
+    for label in CLOSURE_MESSAGES:
+        if label in messages:
             return "candidate", label.capitalize()
-    if same_card and has_title:
+    if has_title:
         return "found", "Карточка доступна"
     return None
 
@@ -47,12 +53,30 @@ def classify(text, same_card, has_title):
 def inspect_card(driver, url):
     """Ожидает признаков карточки или явного сообщения карты."""
     driver.get(url)
+    title_seen_at = None
+
     def observe(browser):
+        nonlocal title_seen_at
+        same_card = card_url(browser.current_url) == url
         headers = browser.find_elements(By.CSS_SELECTOR, "h1.orgpage-header-view__header")
-        return classify(browser.find_element(By.TAG_NAME, "body").text,
-                        card_url(browser.current_url) == url, any(h.is_displayed() for h in headers))
+        statuses = [element.text.strip() for element in browser.find_elements(
+            By.CSS_SELECTOR, ".business-working-status-view"
+        ) if element.is_displayed()]
+        result = classify(browser.find_element(By.TAG_NAME, "body").text,
+                          same_card, any(h.is_displayed() for h in headers), statuses)
+        if result and result[0] == "found" and not any(statuses):
+            # Блок режима работы может появиться позже заголовка.
+            now = monotonic()
+            if title_seen_at is None:
+                title_seen_at = now
+            if now - title_seen_at < 1:
+                return None
+        else:
+            title_seen_at = None
+        return result
+
     try:
-        return WebDriverWait(driver, 12).until(observe)
+        return WebDriverWait(driver, 12, ignored_exceptions=(StaleElementReferenceException,)).until(observe)
     except TimeoutException:
         return "unknown", "Карточка не распознана или ссылка ведёт в другое место"
 
@@ -60,8 +84,7 @@ def inspect_card(driver, url):
 def main(job_id):
     """Сохраняет результат каждой проверки отдельно, включая частичный запуск."""
     with engine.connect() as db:
-        venues = db.execute(select(bars.c.id, bars.c.name, bars.c.ypage)
-                            .where(~bars.c.is_deleted).order_by(bars.c.id)).all()
+        venues = verification_bars(db, job_id)
     driver = None
     logger.info("Актуализация | заведений к проверке: %d", len(venues))
     try:
