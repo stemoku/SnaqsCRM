@@ -1,10 +1,12 @@
 import {useEffect, useState} from "react";
+import {ParserSchedules} from "./ParserSchedules";
 
 type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,created_at:string,error:string|null};
 const states:Record<string,string> = {
-  queued:"В очереди", running:"Выполняется", cancelling:"Останавливается",
+  queued:"Запускается", running:"Выполняется", cancelling:"Останавливается",
   succeeded:"Завершена", failed:"Ошибка", cancelled:"Прервана"
 };
+const activeStatuses = new Set(["queued", "running", "cancelling"]);
 const titles={info:"Сбор карточек",link:"Сбор ссылок",verify:"Актуализация баров"};
 const endpoint = "/api/parser/jobs";
 
@@ -26,7 +28,7 @@ function JobLog({id,request,back}:{id:number,request:RequestFn,back:()=>void}){
         if(controller.signal.aborted) return;
         setLog(data);
         setFailed(false);
-        again=["queued","running","cancelling"].includes(data.job.status);
+        again=activeStatuses.has(data.job.status);
       }catch{
         if(!controller.signal.aborted) setFailed(true);
       }finally{
@@ -62,12 +64,12 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
   const [kind,setKind] = useState<Job["kind"]>("link");
   const [source,setSource] = useState("");
   const [busy,setBusy] = useState(false);
+  const [checking,setChecking] = useState(false);
   const [error,setError] = useState("");
   const [offline,setOffline] = useState(false);
-  const [revision,setRevision] = useState(0);
 
   useEffect(()=>{
-    if(opened!==null) return;
+    if(opened!==null || busy) return;
     const controller = new AbortController();
     let timer:number;
     async function refresh(){
@@ -75,7 +77,7 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
         const res = await request(endpoint,{signal:controller.signal,cache:"no-store"});
         if(!res.ok) throw new Error();
         const data:Job[] = await res.json();
-        if(!controller.signal.aborted){setJobs(data);setOffline(false)}
+        if(!controller.signal.aborted){setJobs(data);setOffline(false);setChecking(false)}
       } catch {
         if(!controller.signal.aborted) setOffline(true);
       } finally {
@@ -84,22 +86,26 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
     }
     refresh();
     return ()=>{controller.abort();window.clearTimeout(timer)};
-  },[request,revision,opened]);
+  },[request,busy,opened]);
 
   async function submit(path:string,body?:object){
     setBusy(true);setError("");
     try {
       const res=await request(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-      if(!res.ok) throw new Error();
+      if(res.status===409 && path===endpoint){
+        setError("Запуск отклонён: в этот момент уже была активная задача.");
+      }else if(!res.ok) throw new Error();
     } catch {
       setError("Не удалось выполнить действие. Проверьте состояние задачи.");
     } finally {
-      setRevision(n=>n+1);setBusy(false);
+      setChecking(true);setBusy(false);
     }
   }
   if(opened!==null) return <JobLog key={opened} id={opened} request={request} back={()=>setOpened(null)}/>;
   const sources=jobs?.filter(j=>j.kind==="link" && j.status==="succeeded") || [];
-  const canLaunch = !busy && (kind !== "info" || sources.some(job=>String(job.id)===source));
+  const active = jobs?.find(job=>activeStatuses.has(job.status));
+  const canLaunch = jobs!==null && !busy && !checking && !offline && !active
+    && (kind !== "info" || sources.some(job=>String(job.id)===source));
   return <section>
     <form className="selection job-actions" onSubmit={event=>{
       event.preventDefault();
@@ -118,8 +124,10 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
       </label>}
       <button type="submit" disabled={!canLaunch}>Запустить</button>
     </form>
+    {active && <p role="status">Запуск доступен после завершения задачи № {active.id}.</p>}
     {error && <p role="alert">{error}</p>}
     {offline && <p role="status">Не удалось обновить статусы. Повторяем запрос…</p>}
+    <ParserSchedules request={request} titles={titles}/>
     {jobs?.length ? <div className="scroll"><table><thead><tr>
       {["№","Задача","Создана","Статус","Действие"].map(title=><th key={title}>{title}</th>)}
     </tr></thead><tbody>{jobs.map(job=><tr key={job.id}>
@@ -128,7 +136,7 @@ export function ParserJobs({request}:{request:(path:string,init?:RequestInit)=>P
       <td>{states[job.status] || job.status}{job.error && <small>{job.error}</small>}</td>
       <td>{["queued","running"].includes(job.status) && <button disabled={busy} onClick={()=>{
         if(window.confirm("Прервать задачу № "+job.id+"?")) submit(endpoint+"/"+job.id+"/cancel");
-      }}>{job.status==="queued"?"Снять с очереди":"Прервать"}</button>}</td>
+      }}>{job.status==="queued"?"Отменить запуск":"Прервать"}</button>}</td>
     </tr>)}</tbody></table></div> : <p>{jobs?"Задач пока нет.":"Загрузка задач…"}</p>}
   </section>;
 }

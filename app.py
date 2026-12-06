@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
-from parser_jobs import checks, jobs
+from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, active_job_id, checks, jobs,
+                         lock_job_start, schedules, successful_link_jobs)
 from io import BytesIO
 import json
 
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
 from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
-from models import BarImport, ImportText, ParserRequest, StatusChange
+from models import BarImport, ImportText, ParserKind, ParserRequest, ParserSchedule, StatusChange
 
 ROOT = Path(__file__).resolve().parent
 
@@ -91,13 +92,16 @@ def password_change(request: Request, body: dict):
     return Response(status_code=204)
 
 
-@app.post("/api/parser/jobs", status_code=202)
+@app.post("/api/parser/jobs", status_code=202, responses={409: {"description": "Уже есть активная задача"}})
 def enqueue_parser(body: ParserRequest):
-    """Ставит сбор ссылок или обработку результата указанной задачи в очередь."""
+    """Создаёт задачу для воркера, если нет активных задач."""
     with engine.begin() as db:
+        lock_job_start(db)
+        active_id = active_job_id(db)
+        if active_id is not None:
+            raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
         if body.kind == "info":
-            parent = db.scalar(select(jobs.c.id).where(jobs.c.id == body.link_job_id,
-                               jobs.c.kind == "link", jobs.c.status == "succeeded"))
+            parent = db.scalar(successful_link_jobs().where(jobs.c.id == body.link_job_id))
             if parent is None:
                 raise HTTPException(422, "Выберите завершённый сбор ссылок")
         elif body.link_job_id is not None:
@@ -108,7 +112,7 @@ def enqueue_parser(body: ParserRequest):
 
 @app.post("/api/parser/jobs/{job_id}/cancel")
 def cancel_parser(job_id: int):
-    """Снимает задачу с очереди или запрашивает остановку процесса."""
+    """Отменяет запуск задачи или запрашивает остановку процесса."""
     with engine.begin() as db:
         state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id).with_for_update())
         if state is None:
@@ -156,8 +160,30 @@ def parser_history():
     """Возвращает последние сто задач и их состояния."""
     with engine.connect() as db:
         recent = select(jobs.c.id).order_by(jobs.c.id.desc()).limit(100)
-        active = jobs.c.status.in_(("queued", "running", "cancelling"))
+        active = jobs.c.status.in_(ACTIVE_JOB_STATUSES)
         return db.execute(select(jobs).where(active | jobs.c.id.in_(recent)).order_by(jobs.c.id.desc())).mappings().all()
+
+
+@app.get("/api/parser/schedules")
+def list_parser_schedules():
+    """Возвращает сохранённое или выключенное расписание для каждого типа задач."""
+    with engine.connect() as db:
+        saved = {row["kind"]: dict(row) for row in db.execute(select(schedules)).mappings()}
+    return [saved.get(kind, {"kind": kind, "enabled": False, "frequency": "weekly", "day": 1, "time": "09:00",
+                             "last_slot": None, "last_result": None}) for kind in SCHEDULE_KINDS]
+
+
+@app.put("/api/parser/schedules/{kind}")
+def save_parser_schedule(kind: ParserKind, settings: ParserSchedule):
+    """Сохраняет день, время и состояние автозапуска."""
+    with engine.begin() as db:
+        lock_job_start(db)
+        query = select(schedules).where(schedules.c.kind == kind)
+        if db.execute(query).first() is None:
+            db.execute(schedules.insert().values(kind=kind, **settings.model_dump()))
+        else:
+            db.execute(schedules.update().where(schedules.c.kind == kind).values(**settings.model_dump()))
+        return dict(db.execute(query).mappings().one())
 
 
 VISIBLE = ~bars.c.is_deleted

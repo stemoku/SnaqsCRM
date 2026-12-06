@@ -34,3 +34,9 @@
 .job-actions {align-items:flex-end}
 .job-actions > button,.job-actions select {height:42px;margin-bottom:0}
 .job-log {white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;background:white;border:1px solid #d9dfd6;border-radius:8px}
+.schedule-panel {margin-bottom:16px;padding:14px 16px;background:white;border:1px solid #d9dfd6;border-radius:12px}
+.schedule-panel summary {cursor:pointer;font-weight:700}
+.schedule-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+.schedule-card {min-width:0;margin:0;padding:12px;border:1px solid #d9dfd6;border-radius:8px;display:grid;gap:10px}
+.schedule-card legend {font-weight:650}
+.schedule-card button {justify-self:start}

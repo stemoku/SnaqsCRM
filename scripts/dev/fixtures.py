@@ -1,0 +1,36 @@
+"""Вымышленные карточки для локального стенда."""
+
+
+def card(org_id, name, address, coordinates, rating, categories):
+    return {
+        "ID": f"yandex:{org_id}",
+        "name": name,
+        "address": address,
+        "website": None,
+        "ypage": f"https://yandex.ru/maps/org/{org_id}/?ll={coordinates}",
+        "rating": rating,
+        "categories": categories,
+        "phone": [],
+        "social": [],
+        "opening_hours": {"fri": "17:00–01:00", "sat": "17:00–01:00"},
+    }
+
+
+SHARED = card(990000000001, "Демо Маяк", "Москва, Таганская площадь, 1", "37.6538,55.7424", 4.7, ["Бар"])
+PUB = card(990000000002, "Демо Медь", "Москва, Верхняя Радищевская улица, 3", "37.6498,55.7431", 4.3, ["Паб"])
+CLUB = card(990000000003, "Демо Полночь", "Москва, Марксистская улица, 5", "37.6582,55.7399", 4.5, ["Бар"])
+NEW = card(990000000004, "Демо Смена", "Москва, Таганская улица, 7", "37.6613,55.7410", 4.8, ["Бар"])
+
+INITIAL_CARDS = {"Таганская": [SHARED, PUB], "Марксистская": [CLUB]}
+PARSED_CARDS = {"Таганская": [SHARED, PUB], "Марксистская": [SHARED, CLUB, NEW]}
+
+VERIFY_RESULTS = {
+    SHARED["ypage"]: ("found", "Демо: карточка доступна"),
+    PUB["ypage"]: ("candidate", "Демо: заведение предположительно закрыто"),
+    CLUB["ypage"]: ("unknown", "Демо: карточка не распознана"),
+    NEW["ypage"]: ("found", "Демо: карточка доступна"),
+}
+
+
+def source_name(station):
+    return f"Москва Метро {station} Бар.json"

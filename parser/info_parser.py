@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 
 from time import monotonic, sleep
 from utils.progress import logger, reason
-from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
 from selenium.webdriver.common.by import By
@@ -19,20 +18,6 @@ from utils import json_pattern
 from utils.constants import get_parsed_files, get_parsed_stations
 from utils.browser import create_chrome_driver, save_error_screenshot
 from utils.constants import type_org_mapping
-
-
-@dataclass
-class OrgInfo:
-    ID: int
-    name: str
-    address: str
-    website: str
-    opening_hours: dict
-    ypage: str
-    rating: object
-    phone: object
-    social: object
-    categories: object
 
 
 class Parser:
@@ -51,11 +36,16 @@ class Parser:
         self.retry_delay = retry_delay
         self.page_timeout = page_timeout
 
-    def parse_data(self, hrefs, output_name, station=None):
+    def parse_data(self, hrefs, output_name, station=None, *, save_to_catalog=False):
+        if save_to_catalog:
+            from catalog import upsert_rows, yandex_org_id
+            from models import BarImport
+
         self.driver.maximize_window()
         parent_handle = self.driver.window_handles[0]
-        org_id = 0
         outputs = []
+        saved_ids = set()
+        duplicates = 0
         output_dir = 'result_output'
         os.makedirs(output_dir, exist_ok=True)
         station_name = station or output_name
@@ -68,16 +58,15 @@ class Parser:
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning("Не удалось прочитать %s: %s", failure_path, reason(exc))
             unprocessed = []
-        base_name = output_name
-        json_path = os.path.join(output_dir, base_name + '.json')
+        json_path = Path(output_dir) / (output_name + '.json')
 
         def save_outputs():
             if not outputs:
                 return
-            # разворачиваем список объектов в таблицу
-            rows = [o.__dict__ for o in outputs]
-            with open(json_path, 'w', encoding='utf-8') as output_file:
-                json.dump(rows, output_file, ensure_ascii=False, indent=2)
+            temporary_path = json_path.with_suffix('.json.tmp')
+            with temporary_path.open('w', encoding='utf-8') as output_file:
+                json.dump(outputs, output_file, ensure_ascii=False, indent=2)
+            temporary_path.replace(json_path)
 
         def save_unprocessed():
             temporary_path = failure_path.with_suffix('.json.tmp')
@@ -153,18 +142,21 @@ class Parser:
                     social = self.soup_parser.get_social(soup)
                     phone = self.soup_parser.get_phone(soup)
                     categories = self.soup_parser.get_categories(soup)
-                    next_org_id = org_id + 1
                     data = json_pattern.into_json(
-                        next_org_id, name, address, website, opening_hours, ypage, rating,
+                        len(outputs) + 1, name, address, website, opening_hours, ypage, rating,
                         phone, social, categories
                     )
-                    outputs.append(OrgInfo(**data))
-                    org_id = next_org_id
-                    succeeded = True
-                    close_organization_tab(child_handle)
-                    update_unprocessed(organization_url)
-                    logger.info("%s | карточка %d/%d прочитана: %s", station_name, position, len(hrefs), name)
-                    break
+                    if save_to_catalog:
+                        org_id = yandex_org_id(ypage)
+                        if org_id is None:
+                            org_id = yandex_org_id(organization_url)
+                            if org_id is not None:
+                                data['ypage'] = organization_url
+                        data['ID'] = f'yandex:{org_id}' if org_id is not None else organization_url
+                        if data['ID'] not in saved_ids:
+                            if not name.strip():
+                                raise ValueError("Не удалось прочитать название заведения")
+                            card = BarImport.model_validate(data).model_dump(by_alias=True, exclude_none=True)
                 except Exception as exc:
                     last_error = reason(exc)
                     logger.warning("%s | карточка %d/%d | попытка %d/%d: %s", station_name, position, len(hrefs), attempt, self.max_retries, last_error)
@@ -177,24 +169,54 @@ class Parser:
                         except Exception as restart_error:
                             last_error = f'{last_error}; browser restart failed: {restart_error}'
                             break
+                else:
+                    close_organization_tab(child_handle)
+                    if save_to_catalog:
+                        if data['ID'] in saved_ids:
+                            duplicates += 1
+                            succeeded = True
+                            update_unprocessed(organization_url)
+                            logger.info("%s | карточка %d/%d уже загружена: %s",
+                                        station_name, position, len(hrefs), name)
+                            break
+                        try:
+                            upsert_rows(json_path.name, station_name, [card], schema_ready=True)
+                        except Exception as exc:
+                            raise RuntimeError(
+                                f"{station_name}: не удалось записать карточку {name} в каталог: {reason(exc)}"
+                            ) from exc
+                        saved_ids.add(data['ID'])
+                    outputs.append(data)
+                    succeeded = True
+                    update_unprocessed(organization_url)
+                    message = "загружена в каталог" if save_to_catalog else "прочитана"
+                    logger.info("%s | карточка %d/%d %s: %s", station_name, position, len(hrefs), message, name)
+                    if len(outputs) % 100 == 0:
+                        save_outputs()
+                    break
             if not succeeded:
                 logger.error("%s | пропущена карточка %d/%d после %d попыток | %s | %s", station_name, position, len(hrefs), attempts_made, organization_url, last_error)
                 update_unprocessed(organization_url, attempts_made, last_error)
 
-            if outputs and len(outputs) % 100 == 0:
-                save_outputs()
         save_outputs()
-        logger.info("%s | обработано: %d | сохранено: %d | пропущено: %d | %.1f с", station_name, len(hrefs), len(outputs), len(hrefs)-len(outputs), monotonic()-started)
+        logger.info("%s | обработано: %d | сохранено: %d | повторов: %d | пропущено: %d | %.1f с",
+                    station_name, len(hrefs), len(outputs), duplicates, len(hrefs) - len(outputs) - duplicates,
+                    monotonic() - started)
         self.driver.quit()
 
 
-def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30):
+def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *, save_to_catalog=False):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
     links_dir = f'links/{type_org}'
     if not os.path.isdir(links_dir):
         logger.warning("Каталог ссылок отсутствует: %s", links_dir)
         return
+    if save_to_catalog:
+        from catalog import engine, prepare_schema
+
+        with engine.begin() as db:
+            prepare_schema(db)
     files = os.listdir(links_dir)
     files_set = set(files)
     stations = get_parsed_stations(type_org)
@@ -229,7 +251,7 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
             page_timeout=page_timeout,
         )
         try:
-            parser.parse_data(hrefs, output_name, station=station)
+            parser.parse_data(hrefs, output_name, station=station, save_to_catalog=save_to_catalog)
         except Exception:
             save_error_screenshot(parser.driver, 'info', station)
             try:
@@ -248,5 +270,7 @@ if __name__ == "__main__":
     cli.add_argument("--retries", type=int, default=int(os.getenv('INFO_MAX_RETRIES', '3')))
     cli.add_argument("--retry-delay", type=float, default=float(os.getenv('INFO_RETRY_DELAY', '2')))
     cli.add_argument("--page-timeout", type=float, default=float(os.getenv('INFO_PAGE_TIMEOUT', '30')))
+    cli.add_argument("--save-to-catalog", action="store_true", help="Save each parsed organization to the catalog")
     args = cli.parse_args()
-    main(args.type_org, args.format, args.retries, args.retry_delay, args.page_timeout)
+    main(args.type_org, args.format, args.retries, args.retry_delay, args.page_timeout,
+         save_to_catalog=args.save_to_catalog)

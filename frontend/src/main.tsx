@@ -108,6 +108,7 @@ function App(){
     finally{setSaving(false)}
   }
   useEffect(()=>{
+    if(tasks) return;
     const controller = new AbortController();
     const read = async (path:string, options?:RequestInit) => {
       const res = await catalogFetch(path,{...options,signal:controller.signal});
@@ -130,7 +131,7 @@ function App(){
       }catch{if(!controller.signal.aborted)setError("Не удалось загрузить каталог.")}
     },150);
     return ()=>{clearTimeout(timer); controller.abort()};
-  },[appliedFilters,page,retry,view,selectedIds]);
+  },[appliedFilters,page,retry,view,selectedIds,tasks]);
   function change(key:keyof typeof defaults,value:string){setFilters(current=>({...current,[key]:value}))}
   useEffect(()=>{
     if(!detail)return;

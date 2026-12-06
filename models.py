@@ -2,16 +2,31 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
 
 
 ImportText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
+ParserKind = Literal["link", "info", "verify"]
 
 
 class ParserRequest(BaseModel):
-    kind: Literal["link", "info", "verify"]
+    kind: ParserKind
     link_job_id: int | None = None
+
+
+class ParserSchedule(BaseModel):
+    """Настройки автоматического запуска для одного типа задач."""
+    enabled: bool
+    frequency: Literal["weekly", "monthly"]
+    day: int = Field(ge=1, le=31)
+    time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @model_validator(mode="after")
+    def check_weekday(self):
+        if self.frequency == "weekly" and self.day > 7:
+            raise ValueError("День недели должен быть от 1 до 7")
+        return self
 
 
 class BarImport(BaseModel):

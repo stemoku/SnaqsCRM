@@ -1,6 +1,11 @@
-"""Очередь задач парсинга для основного сервиса и воркера."""
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Table, func
+"""Задачи парсинга для основного сервиса и воркера."""
+from calendar import monthrange
+
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, func, select, text
 from catalog import metadata
+
+ACTIVE_JOB_STATUSES = ("queued", "running", "cancelling")
+SCHEDULE_KINDS = ("link", "info", "verify")
 
 jobs = Table("parser_jobs", metadata,
              Column("id", Integer, primary_key=True),
@@ -17,3 +22,67 @@ checks = Table("venue_checks", metadata,
                Column("result", String, nullable=False),
                Column("reason", String, nullable=False),
                Column("url", String))
+
+schedules = Table("parser_schedules", metadata,
+                  Column("kind", String, primary_key=True),
+                  Column("enabled", Boolean, nullable=False),
+                  Column("frequency", String, nullable=False),
+                  Column("day", Integer, nullable=False),
+                  Column("time", String(5), nullable=False),
+                  Column("last_slot", String(16)),
+                  Column("last_result", String))
+
+
+def lock_job_start(db):
+    """Защищает проверку и создание задачи от одновременного запуска в другом запросе."""
+    if db.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(831122)"))
+    else:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def active_job_id(db):
+    return db.scalar(select(jobs.c.id).where(jobs.c.status.in_(ACTIVE_JOB_STATUSES)).limit(1))
+
+
+def successful_link_jobs():
+    return select(jobs.c.id).where(jobs.c.kind == "link", jobs.c.status == "succeeded")
+
+
+def schedule_slot(now):
+    """Возвращает ключ календарной минуты в часовом поясе расписания."""
+    return now.strftime("%Y-%m-%dT%H:%M")
+
+
+def dispatch_due_schedules(db, now):
+    """Принимает не более одного запуска и записывает решение для каждой наступившей настройки."""
+    lock_job_start(db)
+    slot = schedule_slot(now)
+    candidates = db.execute(select(schedules).where(
+        schedules.c.enabled.is_(True), schedules.c.time == slot[-5:],
+        schedules.c.last_slot.is_(None) | (schedules.c.last_slot < slot),
+    )).mappings().all()
+    last_day = monthrange(now.year, now.month)[1]
+    due = {row["kind"] for row in candidates if (
+        now.isoweekday() == row["day"] if row["frequency"] == "weekly"
+        else now.day == min(row["day"], last_day)
+    )}
+    if not due:
+        return
+
+    occupied = active_job_id(db) is not None
+    for kind in SCHEDULE_KINDS:
+        if kind not in due:
+            continue
+        if occupied:
+            result = "busy"
+        else:
+            link_id = db.scalar(successful_link_jobs().order_by(jobs.c.id.desc()).limit(1)) if kind == "info" else None
+            if kind == "info" and link_id is None:
+                result = "no_links"
+            else:
+                db.execute(jobs.insert().values(kind=kind, link_job_id=link_id))
+                occupied = True
+                result = "started"
+        db.execute(schedules.update().where(schedules.c.kind == kind)
+                   .values(last_slot=slot, last_result=result))

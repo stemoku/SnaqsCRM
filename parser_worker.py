@@ -6,14 +6,18 @@ import subprocess
 import psutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from catalog import engine
-from parser_jobs import jobs
+from parser_jobs import dispatch_due_schedules, jobs, schedule_slot
 
 PARSERS = Path(__file__).resolve().parent / "parser"
 DATA = Path("/data/jobs")
+SCHEDULE_TIMEZONE = ZoneInfo("Europe/Moscow")
 
 
 def log_event(job, message):
@@ -23,7 +27,7 @@ def log_event(job, message):
         print(f"{stamp} [worker] Задача №{job.id} ({job.kind}) | {message}", file=log)
 
 
-def run_parser(job, db):
+def run_parser(job, db, poll_schedules):
     """Запускает штатный CLI в отдельной папке задачи."""
     directory = DATA / str(job.id)
     directory.mkdir(parents=True)
@@ -38,7 +42,7 @@ def run_parser(job, db):
         if not (links / "bar").is_dir():
             raise ValueError("В исходной задаче нет каталога ссылок")
         (directory / "links").symlink_to(links, target_is_directory=True)
-        args = ["info_parser.py", "bar", "--format", "json"]
+        args = ["info_parser.py", "bar", "--format", "json", "--save-to-catalog"]
     with (directory / "parser.log").open("ab") as log:
         process = subprocess.Popen([sys.executable, "-u", str(PARSERS / args[0]), *args[1:]],
                                    cwd=directory, start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
@@ -48,6 +52,7 @@ def run_parser(job, db):
         while process.poll() is None:
             status = db.scalar(select(jobs.c.status).where(jobs.c.id == job.id))
             db.commit()
+            poll_schedules()
             if status == "cancelling":
                 log_event(job, "Получен запрос на прерывание. Останавливаю парсер и браузер")
                 break
@@ -77,7 +82,7 @@ def run_parser(job, db):
 
 
 def main():
-    """Блокировка PostgreSQL оставляет одного исполнителя на общую очередь."""
+    """Блокировка PostgreSQL оставляет одного исполнителя задач."""
     with engine.connect() as db:
         db.execute(text("SELECT pg_advisory_lock(831121)"))
         db.execute(jobs.update().where(jobs.c.status == "running").values(
@@ -85,7 +90,24 @@ def main():
         db.commit()
         db.execute(jobs.update().where(jobs.c.status == "cancelling").values(status="cancelled"))
         db.commit()
+        last_checked = None
+
+        def poll_schedules():
+            nonlocal last_checked
+            now = datetime.now(SCHEDULE_TIMEZONE)
+            slot = schedule_slot(now)
+            if slot == last_checked:
+                return
+            try:
+                with db.begin():
+                    dispatch_due_schedules(db, now)
+            except SQLAlchemyError as exc:
+                print(f"Не удалось проверить расписание: {exc}", flush=True)
+            else:
+                last_checked = slot
+
         while True:
+            poll_schedules()
             job = db.execute(select(jobs).where(jobs.c.status == "queued").order_by(jobs.c.id).limit(1).with_for_update()).first()
             if job is None:
                 db.commit()
@@ -95,7 +117,7 @@ def main():
             db.execute(task.values(status="running"))
             db.commit()
             try:
-                run_parser(job, db)
+                run_parser(job, db, poll_schedules)
             except Exception as exc:
                 outcome = {"status": "failed", "error": str(exc)}
             else:

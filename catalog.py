@@ -77,13 +77,21 @@ def structured(value, kind):
     raise ValueError(f"Некорректное расписание: {value}")
 
 
-def venue_identity(name, address, url, source, source_id):
-    """Находит общий ключ заведения независимо от номера строки в выгрузке."""
+def yandex_org_id(url):
+    """Извлекает ID организации из ссылки Яндекс Карт."""
     link = urlsplit(str(url or ""))
     if link.hostname in ("yandex.ru", "www.yandex.ru", "yandex.com", "www.yandex.com"):
-        match = re.search(r"/org/(?:[^/]+/)?([0-9]+)/?$", link.path)
+        match = re.search(r"/org/(?:[^/]+/)?([0-9]+)(?=/|$)", link.path)
         if match:
-            return "yandex:" + match[1]
+            return match[1]
+    return None
+
+
+def venue_identity(name, address, url, source, source_id):
+    """Находит общий ключ заведения независимо от номера строки в выгрузке."""
+    org_id = yandex_org_id(url)
+    if org_id is not None:
+        return "yandex:" + org_id
     if name and address:
         return "address:" + json.dumps([" ".join(v.casefold().split()) for v in (name, address)], ensure_ascii=False)
     return "source:" + json.dumps([source, source_id], ensure_ascii=False)
@@ -119,12 +127,17 @@ def migrate_venues(db):
         db.execute(text("SELECT setval(pg_get_serial_sequence('venues','id'), (SELECT max(id) FROM venues))"))
 
 
-def prepare_schema(db):
-    """Create or upgrade the SQL catalog within the current transaction."""
-    if engine.dialect.name == "postgresql":
+def lock_catalog(db):
+    """Сериализует импорт и изменения схемы до завершения транзакции."""
+    if db.dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(831120)"))
     else:
         db.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def prepare_schema(db):
+    """Create or upgrade the SQL catalog within the current transaction."""
+    lock_catalog(db)
     schema = inspect(db)
     migrate = schema.has_table("bars") and not schema.has_table("venues")
     if schema.has_table("sources") and "metro" not in {c["name"] for c in schema.get_columns("sources")}:
@@ -167,9 +180,12 @@ def import_rows(source, metro, rows, only_new=False):
         prepare_schema(db)
         if not save_source(db, source, metro, only_new):
             return
-        db.execute(delete(entries).where(entries.c.source == source))
+        source_entries = entries.c.source == source
+        previous_bars = set(db.scalars(select(entries.c.bar_id).where(source_entries)))
+        db.execute(delete(entries).where(source_entries))
         skipped = 0
         seen = set()
+        station_only_bars = set()
         for number, row in rows:
             name = str(row["name"] or "").strip()
             if not name:
@@ -177,7 +193,20 @@ def import_rows(source, metro, rows, only_new=False):
                 continue
             if row["ID"] in (None, ""):
                 raise ValueError(f"Строка {number}: требуется ID и название")
+            key = str(row["ID"])
+            if key in seen:
+                raise ValueError(f"Строка {number}: повторяется ID {key}")
+            seen.add(key)
             address = str(row["address"] or "").strip()
+            identity = venue_identity(name, address, row["ypage"], source, key)
+            bar_id = db.scalar(select(bars.c.id).where(bars.c.identity == identity))
+            if bar_id is not None and (
+                bar_id in station_only_bars
+                or (bar_id not in previous_bars and is_new_station(db, bar_id, metro))
+            ):
+                station_only_bars.add(bar_id)
+                db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
+                continue
             rating = row["rating"]
             entry = dict(name=name, address=address,
                          website=row["website"], ypage=row["ypage"],
@@ -185,12 +214,6 @@ def import_rows(source, metro, rows, only_new=False):
                          rating=float(str(rating).replace(",", ".")) if rating not in (None, "") else None,
                          phone=structured(row["phone"], list), social=structured(row["social"], list),
                          opening_hours=structured(row["opening_hours"], dict))
-            key = str(row["ID"])
-            if key in seen:
-                raise ValueError(f"Строка {number}: повторяется ID {key}")
-            seen.add(key)
-            identity = venue_identity(name, address, row["ypage"], source, key)
-            bar_id = db.scalar(select(bars.c.id).where(bars.c.identity == identity))
             if bar_id is None:
                 bar_id = db.execute(insert(bars).values(**entry, identity=identity)).inserted_primary_key[0]
             else:
@@ -201,7 +224,7 @@ def import_rows(source, metro, rows, only_new=False):
         return len(seen), skipped
 
 
-def save_source(db, source, metro, only_new=False):
+def save_source(db, source, metro, only_new=False, *, allow_metro_change=True):
     """Создаёт источник или обновляет его станцию."""
     old_metro = db.scalar(select(sources.c.metro).where(sources.c.name == source))
     if old_metro is None:
@@ -209,8 +232,17 @@ def save_source(db, source, metro, only_new=False):
     elif only_new:
         return False
     elif old_metro != metro:
+        if not allow_metro_change:
+            raise ValueError(f"Источник уже привязан к станции «{old_metro}». Укажите другой source для «{metro}».")
         db.execute(update(sources).where(sources.c.name == source).values(metro=metro))
     return True
+
+
+def is_new_station(db, bar_id, metro):
+    """Проверяет, что у бара уже есть станции и добавляется ещё одна."""
+    stations = db.scalars(select(sources.c.metro).select_from(entries.join(sources))
+                         .where(entries.c.bar_id == bar_id, sources.c.metro != "").distinct()).all()
+    return bool(stations) and metro not in stations
 
 
 def replace_categories(db, bar_id, labels):
@@ -251,12 +283,16 @@ def save_imported_bar(db, bar, values, identity, source, key, number):
     return bar_id
 
 
-def upsert_rows(source, metro, rows):
+def upsert_rows(source, metro, rows, *, schema_ready=False):
     """Добавляет новые карточки и обновляет только непустые поля переданных баров."""
     with engine.begin() as db:
-        prepare_schema(db)
-        save_source(db, source, metro)
+        if schema_ready:
+            lock_catalog(db)
+        else:
+            prepare_schema(db)
+        save_source(db, source, metro, allow_metro_change=False)
         seen = set()
+        station_only_bars = set()
         for number, row in enumerate(rows, 1):
             key = str(row["ID"])
             if key in seen:
@@ -268,11 +304,16 @@ def upsert_rows(source, metro, rows):
             link = (entries.c.source == source, entries.c.source_id == key)
             linked = db.execute(select(bars).join(entries).where(*link)).mappings().one_or_none()
             bar = linked
-            if linked is None or (identity.startswith("yandex:") and linked["identity"].startswith("yandex:")
-                                  and identity != linked["identity"]):
-                # Номера строк в выгрузках парсера могут меняться между запусками.
+            if linked is None or (identity.startswith("yandex:") and identity != linked["identity"]):
+                # Карточка Яндекс Карт имеет приоритет перед номером строки в выгрузке.
                 bar = db.execute(select(bars).where(bars.c.identity == identity)).mappings().one_or_none()
-            bar_id = save_imported_bar(db, bar, values, identity, source, key, number)
+                if bar is None and linked is not None and not linked["identity"].startswith("yandex:"):
+                    bar = linked
+            if bar is not None and (bar["id"] in station_only_bars or is_new_station(db, bar["id"], metro)):
+                bar_id = bar["id"]
+                station_only_bars.add(bar_id)
+            else:
+                bar_id = save_imported_bar(db, bar, values, identity, source, key, number)
             if linked is None:
                 db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
             elif linked["id"] != bar_id:
