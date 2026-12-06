@@ -1,4 +1,8 @@
-from bs4 import BeautifulSoup
+import re
+
+
+RATING_NUMBER = r"[0-9]{1,3}(?:[\s,][0-9]{3})+|[0-9]+"
+RATING_LABEL = re.compile(rf"({RATING_NUMBER})\s*(?:оценка|оценки|оценок|ratings?)", re.IGNORECASE)
 
 
 class SoupContentParser(object):
@@ -77,3 +81,22 @@ class SoupContentParser(object):
             return rating
         except Exception:
             return ""
+
+    def get_rating_count(self, soup_content):
+        """Читает количество оценок организации из разметки или подписи рейтинга."""
+        for element in soup_content.select('[itemprop="ratingCount"]'):
+            value = element.get("content") or element.get_text(" ", strip=True)
+            if re.fullmatch(RATING_NUMBER, value.strip()):
+                return int(re.sub(r"[\s,]", "", value))
+
+        labels = [element.get_text(" ", strip=True) for element in soup_content.select(
+            ".business-rating-amount-view, .business-rating-with-text-view__count, "
+            ".business-summary-rating-badge-view__rating-count"
+        )]
+        for element in soup_content.select(".business-summary-rating-badge-view, .orgpage-header-view"):
+            labels.extend(element.stripped_strings)
+        for label in labels:
+            match = RATING_LABEL.fullmatch(label)
+            if match:
+                return int(re.sub(r"[\s,]", "", match[1]))
+        return None

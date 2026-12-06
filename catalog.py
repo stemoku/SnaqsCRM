@@ -22,7 +22,7 @@ bars = Table("venues", metadata,
            onupdate=lambda: datetime.now(timezone.utc)),
     Column("identity", String, nullable=False, unique=True),
     Column("name", String, nullable=False), Column("address", String), Column("website", String),
-    Column("ypage", String), Column("rating", Float), Column("phone", JSON),
+    Column("ypage", String), Column("rating", Float), Column("rating_count", Integer), Column("phone", JSON),
     Column("social", JSON), Column("opening_hours", JSON), Column("search_text", String, nullable=False),
     Column("status", String, nullable=False, server_default=STATUSES[0]),
     Column("is_deleted", Boolean, nullable=False, server_default=text("FALSE")),
@@ -35,6 +35,7 @@ entries = Table("venue_source_rows", metadata,
     Column("source_id", String, primary_key=True),
     Column("bar_id", ForeignKey("venues.id"), nullable=False, index=True))
 FIELDS = "ID name address website opening_hours ypage rating phone social categories".split()
+MAX_RATING_COUNT = 2_147_483_647
 
 
 def read_rows(path):
@@ -43,11 +44,12 @@ def read_rows(path):
         records = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(records, list):
             raise ValueError("Ожидается JSON-массив карточек")
-        yield FIELDS
+        columns = [*FIELDS, "rating_count"]
+        yield columns
         for record in records:
             if not isinstance(record, dict) or not set(FIELDS).issubset(record):
                 raise ValueError("Некорректные поля карточки в JSON")
-            yield [record[key] for key in FIELDS]
+            yield [record.get(key) for key in columns]
     elif path.suffix.lower() == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as stream:
             sample = stream.read(8192).splitlines()[0]
@@ -148,6 +150,8 @@ def prepare_schema(db):
     for column in ("created_at", "updated_at"):
         if column not in venue_columns:
             db.exec_driver_sql(f"ALTER TABLE venues ADD COLUMN {column} {timestamp_type}")
+    if "rating_count" not in venue_columns:
+        db.exec_driver_sql("ALTER TABLE venues ADD COLUMN rating_count INTEGER")
     if migrate:
         migrate_venues(db)
     if "catalog_accounts" in metadata.tables:
@@ -214,6 +218,12 @@ def import_rows(source, metro, rows, only_new=False):
                          rating=float(str(rating).replace(",", ".")) if rating not in (None, "") else None,
                          phone=structured(row["phone"], list), social=structured(row["social"], list),
                          opening_hours=structured(row["opening_hours"], dict))
+            rating_count = row.get("rating_count")
+            if rating_count is not None and str(rating_count).strip():
+                count = int(str(rating_count))
+                if not 0 <= count <= MAX_RATING_COUNT:
+                    raise ValueError(f"Строка {number}: некорректное количество оценок")
+                entry["rating_count"] = count
             if bar_id is None:
                 bar_id = db.execute(insert(bars).values(**entry, identity=identity)).inserted_primary_key[0]
             else:

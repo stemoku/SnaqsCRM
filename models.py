@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
 
+from catalog import MAX_RATING_COUNT
+
 
 ImportText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
@@ -39,6 +41,7 @@ class BarImport(BaseModel):
     website: TrimmedText | None = None
     ypage: TrimmedText | None = None
     rating: float | None = Field(default=None, ge=0, le=5)
+    rating_count: StrictInt | None = Field(default=None, ge=0, le=MAX_RATING_COUNT)
     phone: list[TrimmedText] | None = None
     social: list[TrimmedText] | None = None
     opening_hours: dict[str, str] | None = None

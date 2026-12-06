@@ -277,7 +277,7 @@ def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = F
 def export_bars(ids: list[int]):
     """Формирует XLSX по выбранным ID, пропуская удалённые заведения."""
     fields = {"id": "ID", "name": "Заведение", "address": "Адрес", "metro": "Метро",
-              "status": "Статус", "categories": "Категории", "rating": "Рейтинг",
+              "status": "Статус", "categories": "Категории", "rating": "Рейтинг", "rating_count": "Оценок",
               "phone": "Телефон", "website": "Сайт", "ypage": "Яндекс Карты",
               "social": "Соцсети", "opening_hours": "Часы работы",
               "created_at": "Время добавления (UTC)", "updated_at": "Последнее обновление (UTC)"}

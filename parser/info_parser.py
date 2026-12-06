@@ -144,7 +144,7 @@ class Parser:
                     categories = self.soup_parser.get_categories(soup)
                     data = json_pattern.into_json(
                         len(outputs) + 1, name, address, website, opening_hours, ypage, rating,
-                        phone, social, categories
+                        phone, social, categories, rating_count=self.soup_parser.get_rating_count(soup),
                     )
                     if save_to_catalog:
                         org_id = yandex_org_id(ypage)

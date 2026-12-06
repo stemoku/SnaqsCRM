@@ -6,7 +6,7 @@ import { ParserJobs } from "./ParserJobs";
 import { BarMap } from "./BarMap";
 
 export type Bar = {id:number, created_at:string|null, updated_at:string|null, status:string, name:string, address:string, metro:string, rating:number|null,
-  website:string|null, ypage:string|null, phone:string[], social:string[], opening_hours:Record<string,string>, categories:string[]};
+  rating_count:number|null, website:string|null, ypage:string|null, phone:string[], social:string[], opening_hours:Record<string,string>, categories:string[]};
 type Result = {matching_ids:number[], items:Bar[], total:number, page_size:number};
 function formatTimestamp(value:string|null) {
   if (!value) return "Нет данных";
@@ -196,16 +196,17 @@ function App(){
       {exportError && <span role="alert">{exportError}</span>}
     </section>
     {result && view==="map" && <BarMap bars={result.items} onSelect={bar=>{setEditError("");setDetail(bar)}}/>}
-    {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг","Телефон"].map(x=><th key={x}>{x}</th>)}</tr></thead>
+    {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг","Оценок","Телефон"].map(x=><th key={x}>{x}</th>)}</tr></thead>
     <tbody>{result.items.map(b=><tr key={b.id}><td className="pick-cell"><input type="checkbox" aria-label={`Выбрать «${b.name}»`} checked={selected.has(b.id)} onChange={e=>selectBars([b.id],e.target.checked)}/></td><td><button className="name" onClick={()=>{setEditError("");setDetail(b)}}>{b.name}</button><small>{b.address}</small></td>
     <td>{b.status}</td><td><span className="metro">М</span> {b.metro}</td><td>{b.categories.map(x=><span className="tag" key={x}>{x}</span>)}</td>
-    <td className="score">{b.rating!==null?"★ "+b.rating.toFixed(1).replace(".",","):"—"}</td><td>{b.phone.join(", ") || "—"}</td></tr>)}</tbody></table></div> :
+    <td className="score">{b.rating!==null?"★ "+b.rating.toFixed(1).replace(".",","):"—"}</td><td>{b.rating_count?.toLocaleString("ru-RU") ?? "—"}</td><td>{b.phone.join(", ") || "—"}</td></tr>)}</tbody></table></div> :
     <div className="empty">{showSelected?"Нет выбранных баров.":"Заведений с такими параметрами нет. Измените фильтры или поисковый запрос."}</div>)}
     {result && view==="table" && result.total>result.page_size && <Pagination page={page} total={Math.ceil(result.total/result.page_size)} onChange={setPage}/>}
     {detail && <dialog aria-labelledby="venue" onCancel={e=>{if(saving)e.preventDefault();else setDetail(null)}}><div className="head"><h2 id="venue">{detail.name}</h2><button disabled={saving} aria-label="Закрыть карточку" onClick={()=>setDetail(null)}>×</button></div>
     <label className="pick"><input type="checkbox" checked={selected.has(detail.id)} onChange={e=>selectBars([detail.id],e.target.checked)}/>Выбрать бар</label>
     <p>{detail.address} · м. {detail.metro}</p><dl>
     <dt>Категории</dt><dd>{detail.categories.join(", ") || "—"}</dd><dt>Рейтинг</dt><dd>{detail.rating?.toFixed(1).replace(".",",") || "—"}</dd>
+    <dt>Оценок</dt><dd>{detail.rating_count?.toLocaleString("ru-RU") ?? "—"}</dd>
     <dt>Телефон</dt><dd>{detail.phone.join(", ") || "—"}</dd><dt>Сайт</dt><dd><External url={detail.website}/></dd><dt>Яндекс Карты</dt><dd><External url={detail.ypage} label="Открыть на карте"/></dd>
     <dt>Соцсети</dt><dd>{detail.social.length?detail.social.map((x,i)=><div key={i}><External url={x}/></div>): "—"}</dd>
     <dt>Часы работы</dt><dd>{Object.entries(detail.opening_hours).map(([d,h])=><div key={d}>{days[d] || d} · {h}</div>)}{!Object.keys(detail.opening_hours).length && "—"}</dd>

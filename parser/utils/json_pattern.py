@@ -1,5 +1,5 @@
 def into_json(org_id, name, address, website, opening_hours, ypage,
-              rating, phone, social, categories):
+              rating, phone, social, categories, *, rating_count=None):
     """ Шаблон файла OUTPUT.json"""
 
     opening_hours_new = []
@@ -33,6 +33,7 @@ def into_json(org_id, name, address, website, opening_hours, ypage,
             },
         "ypage": ypage,
         "rating": rating,
+        "rating_count": rating_count,
         "phone": phone,
         "social": social,
         "categories": categories,
