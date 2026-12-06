@@ -4,14 +4,12 @@ import sys
 from time import monotonic
 from urllib.parse import urlsplit
 
-from selenium import webdriver
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
 from catalog import engine
 from parser_jobs import checks, verification_bars
-from utils.browser import chrome_options
+from utils.browser import create_chrome_driver
 from utils.progress import logger, reason
 
 
@@ -35,7 +33,10 @@ def card_url(raw):
 
 def classify(text, same_card, has_title, working_statuses=()):
     """Отличает явное закрытие от режима работы и ошибок загрузки."""
-    if any(marker in text.casefold() for marker in ("подтвердите, что вы", "вы не робот", "captcha")):
+    page_text = text.casefold()
+    if page_text.strip() == "limited":
+        return "unknown", "Яндекс Карты ограничили доступ к карточке"
+    if any(marker in page_text for marker in ("подтвердите, что вы", "вы не робот", "captcha")):
         return "unknown", "Карта запросила проверку пользователя"
     if not same_card:
         return None
@@ -93,7 +94,7 @@ def main(job_id):
             logger.info("%d/%d | №%d | %s", index, len(venues), bar.id, bar.name)
             if url:
                 if driver is None:
-                    driver = webdriver.Chrome(service=Service("/usr/bin/chromedriver"), options=chrome_options())
+                    driver = create_chrome_driver()
                     driver.set_page_load_timeout(30)
                 try:
                     result, message = inspect_card(driver, url)
