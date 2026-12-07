@@ -13,7 +13,9 @@ const titles={info:"Сбор карточек",link:"Сбор ссылок",veri
 const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
-type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[]};
+type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[],
+  failed_links?:number,failed_links_error?:string};
+type JobAction = "cancel"|"resume"|"retry-unprocessed";
 
 function CancelJobButton({job,busy,cancel}:{job:Job,busy:boolean,cancel:()=>void}){
   if(job.status!=="queued" && job.status!=="running") return null;
@@ -28,10 +30,10 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
   const [log,setLog]=useState<LogPage|null>(null);
   const [failed,setFailed]=useState(false);
   const [revision,setRevision]=useState(0);
-  const [stopping,setStopping]=useState(false);
-  const [cancelFailed,setCancelFailed]=useState(false);
+  const [acting,setActing]=useState(false);
+  const [actionError,setActionError]=useState("");
   useEffect(()=>{
-    if(stopping) return;
+    if(acting) return;
     const controller=new AbortController();
     let timer:number;
     async function refresh(){
@@ -52,28 +54,42 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     }
     refresh();
     return ()=>{controller.abort();window.clearTimeout(timer)};
-  },[id,request,revision,stopping,catalogRevision]);
+  },[id,request,revision,acting,catalogRevision]);
 
-  async function cancel(){
-    setStopping(true);setCancelFailed(false);
+  async function changeState(action:JobAction){
+    setActing(true);setActionError("");
+    const fallback=action==="cancel"?"Не удалось отменить задачу.":action==="resume"
+      ?"Не удалось продолжить задачу.":"Не удалось повторить сбор проблемных ссылок.";
     try{
-      const response=await request(endpoint+"/"+id+"/cancel",{method:"POST"});
-      if(!response.ok) throw new Error();
+      const response=await request(endpoint+"/"+id+"/"+action,{method:"POST"});
+      if(!response.ok){
+        const error=await response.json().catch(()=>null);
+        setActionError(typeof error?.detail==="string"?error.detail:fallback);
+        return;
+      }
       const result:{status:Job["status"]}=await response.json();
-      setLog(current=>current && {...current,job:{...current.job,status:result.status}});
+      setLog(current=>current && {...current,job:{...current.job,status:result.status,
+        error:action==="cancel"?current.job.error:null}});
     }catch{
-      setCancelFailed(true);
+      setActionError(fallback);
     }finally{
-      setStopping(false);setRevision(n=>n+1);
+      setActing(false);setRevision(n=>n+1);
     }
   }
 
   return <section><button onClick={back}>К списку задач</button>
     <div className="head"><h2>Задача № {id}</h2>
-      {log && <CancelJobButton job={log.job} busy={stopping} cancel={()=>void cancel()}/>}
+      {log && (log.job.status==="failed" || log.job.status==="cancelled"
+        ? <button type="button" disabled={acting} onClick={()=>void changeState("resume")}>Продолжить</button>
+        : <CancelJobButton job={log.job} busy={acting} cancel={()=>void changeState("cancel")}/>)}
+      {log?.job.kind==="info" && log.job.status==="succeeded" && !!log.failed_links &&
+        <button type="button" disabled={acting} onClick={()=>void changeState("retry-unprocessed")}>
+          Повторить проблемные ссылки ({log.failed_links})
+        </button>}
     </div>
     {log && <p role="status">{log.job.recheck_of===null?titles[log.job.kind]:"Перепроверка баров"} · {states[log.job.status]}</p>}
-    {cancelFailed && <p role="alert">Не удалось отменить задачу. Повторите попытку.</p>}
+    {actionError && <p role="alert">{actionError}</p>}
+    {log?.failed_links_error && <p role="alert">{log.failed_links_error}</p>}
     {log?.job.recheck_of!=null && <button onClick={()=>open(log.job.recheck_of!)}>Исходная задача № {log.job.recheck_of}</button>}
     {log?.job.error && <p>{log.job.error}</p>}
     {log?.counts && <VerificationResults jobId={id} finished={!activeStatuses.has(log.job.status)}

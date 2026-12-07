@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from catalog import engine
-from parser_jobs import dispatch_due_schedules, jobs, schedule_slot
+from parser_jobs import dispatch_due_schedules, job_records, jobs, schedule_slot
 
 PARSERS = Path(__file__).resolve().parent / "parser"
 DATA = Path("/data/jobs")
@@ -27,22 +27,34 @@ def log_event(job, message):
         print(f"{stamp} [worker] Задача №{job.id} ({job.kind}) | {message}", file=log)
 
 
+def ensure_job_link(link, target):
+    if not link.is_symlink():
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    elif link.resolve() != target.resolve():
+        raise ValueError(f"Некорректный источник данных задачи: {link.name}")
+
+
 def run_parser(job, db, poll_schedules):
     """Запускает штатный CLI в отдельной папке задачи."""
     directory = DATA / str(job.id)
-    directory.mkdir(parents=True)
-    log_event(job, "Подготовка запуска")
+    resuming = directory.is_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    log_event(job, "Возобновление с сохранённых результатов" if resuming else "Подготовка запуска")
     if job.kind == "link":
-        (directory / "metro_stations.json").symlink_to(PARSERS / "metro_stations.json")
+        ensure_job_link(directory / "metro_stations.json", PARSERS / "metro_stations.json")
         args = ["link_parser.py", "bar"]
     elif job.kind == "verify":
         args = ["verify_bars.py", str(job.id)]
     else:
-        links = DATA / str(job.link_job_id) / "links"
-        if not (links / "bar").is_dir():
-            raise ValueError("В исходной задаче нет каталога ссылок")
-        (directory / "links").symlink_to(links, target_is_directory=True)
         args = ["info_parser.py", "bar", "--format", "json", "--save-to-catalog"]
+        if job.retry_unprocessed:
+            log_event(job, "Повторный сбор карточек по проблемным ссылкам")
+            args.append("--retry-unprocessed")
+        else:
+            links = DATA / str(job.link_job_id) / "links"
+            if not (links / "bar").is_dir():
+                raise ValueError("В исходной задаче нет каталога ссылок")
+            ensure_job_link(directory / "links", links)
     with (directory / "parser.log").open("ab") as log:
         process = subprocess.Popen([sys.executable, "-u", str(PARSERS / args[0]), *args[1:]],
                                    cwd=directory, start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
@@ -108,7 +120,8 @@ def main():
 
         while True:
             poll_schedules()
-            job = db.execute(select(jobs).where(jobs.c.status == "queued").order_by(jobs.c.id).limit(1).with_for_update()).first()
+            job = db.execute(job_records().where(jobs.c.status == "queued").order_by(jobs.c.id)
+                             .limit(1).with_for_update()).first()
             if job is None:
                 db.commit()
                 time.sleep(2)

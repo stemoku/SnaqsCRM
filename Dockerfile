@@ -8,6 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY parser_jobs.py catalog.py app.py models.py access.py login.html password.html ./
+COPY parser/utils/checkpoints.py ./parser/utils/checkpoints.py
 COPY --from=ui /ui/dist ./dist
 CMD ["uvicorn","app:app","--host","0.0.0.0","--port","8000"]
 

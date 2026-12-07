@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, active_job_id, check_reviews, checks,
-                         job_records, jobs, lock_job_start, recheck_targets, schedules, successful_link_jobs)
+                         info_retries, job_records, jobs, lock_job_start, recheck_targets, schedules, successful_link_jobs)
+from parser.utils.checkpoints import read_unprocessed
 from io import BytesIO
 import json
 
@@ -16,10 +17,11 @@ from sqlalchemy import func, select, update
 from fastapi.responses import FileResponse, JSONResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
-from catalog import STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
+from catalog import MAX_RATING_COUNT, STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
 from models import BarImport, CheckDecision, ImportText, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
+JOB_DATA = Path("/data/jobs")
 
 
 @asynccontextmanager
@@ -123,6 +125,53 @@ def cancel_parser(job_id: int):
         return {"id": job_id, "status": state}
 
 
+@app.post("/api/parser/jobs/{job_id}/resume", status_code=202)
+def resume_parser(job_id: int):
+    """Продолжает остановленную задачу с сохранёнными результатами."""
+    with engine.begin() as db:
+        lock_job_start(db)
+        state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id).with_for_update())
+        if state is None:
+            raise HTTPException(404, "Задача не найдена")
+        if state not in ("failed", "cancelled"):
+            raise HTTPException(409, "Продолжить можно задачу с ошибкой или отменённую задачу")
+        return restart_existing_job(db, job_id)
+
+
+def restart_existing_job(db, job_id):
+    active_id = active_job_id(db)
+    if active_id is not None:
+        raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
+    db.execute(jobs.update().where(jobs.c.id == job_id).values(status="queued", error=None))
+    return {"id": job_id, "status": "queued"}
+
+
+def info_failures(job_id):
+    return read_unprocessed(JOB_DATA / str(job_id) / "result_output" / "unprocessed.json")
+
+
+@app.post("/api/parser/jobs/{job_id}/retry-unprocessed", status_code=202)
+def retry_unprocessed_info(job_id: int):
+    """Запускает повторный сбор только для проблемных ссылок завершённой задачи info."""
+    with engine.begin() as db:
+        lock_job_start(db)
+        state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id, jobs.c.kind == "info").with_for_update())
+        if state is None:
+            raise HTTPException(404, "Задача сбора карточек не найдена")
+        if state != "succeeded":
+            raise HTTPException(409, "Дождитесь завершения сбора карточек")
+        try:
+            failures = info_failures(job_id)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "Не удалось прочитать список проблемных ссылок") from exc
+        if not failures:
+            raise HTTPException(409, "В задаче нет проблемных ссылок для повторного сбора")
+        response = restart_existing_job(db, job_id)
+        if db.scalar(select(info_retries.c.job_id).where(info_retries.c.job_id == job_id)) is None:
+            db.execute(info_retries.insert().values(job_id=job_id))
+        return response
+
+
 def require_finished_verification(db, job_id):
     state = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id, jobs.c.kind == "verify"))
     if state is None:
@@ -186,7 +235,7 @@ def parser_log(job_id: int, download: bool = False):
         job = db.execute(job_records().where(jobs.c.id == job_id)).mappings().first()
     if job is None:
         raise HTTPException(404, "Задача не найдена")
-    path = Path("/data/jobs") / str(job_id) / "parser.log"
+    path = JOB_DATA / str(job_id) / "parser.log"
     try:
         with path.open("rb") as stream:
             if download:
@@ -199,6 +248,11 @@ def parser_log(job_id: int, download: bool = False):
             raise HTTPException(404, "Журнал отсутствует")
         content, size = "", 0
     report = {}
+    if job["kind"] == "info" and job["status"] == "succeeded":
+        try:
+            report["failed_links"] = len(info_failures(job_id))
+        except (OSError, ValueError):
+            report["failed_links_error"] = "Не удалось прочитать список проблемных ссылок"
     if job["kind"] == "verify":
         with engine.connect() as db:
             counts = dict(db.execute(select(checks.c.result, func.count()).where(
@@ -276,9 +330,20 @@ def catalog_rows(db, stmt):
     return rows
 
 
+def catalog_order(rating_count_order):
+    default = (bars.c.search_text, bars.c.id)
+    if rating_count_order is None:
+        return default
+    order = bars.c.rating_count.asc() if rating_count_order == "asc" else bars.c.rating_count.desc()
+    return (order.nulls_last(), *default)
+
+
 @app.get("/api/bars")
 def list_bars(q: str = "", metro: str = "", category: str = "", status: str = "",
-              rating: float = Query(0, ge=0, le=5), rating_max: float = Query(5, ge=0, le=5), page: int = Query(1, ge=1), map_view: bool = False):
+              rating: float = Query(0, ge=0, le=5), rating_max: float = Query(5, ge=0, le=5),
+              page: int = Query(1, ge=1), map_view: bool = False,
+              rating_count_min: Annotated[int | None, Query(ge=0, le=MAX_RATING_COUNT)] = None,
+              rating_count_order: Literal["asc", "desc"] | None = None):
     """Возвращает страницу таблицы или всю выборку для карты с учётом фильтров."""
     clauses = [VISIBLE]
     if not status:
@@ -299,9 +364,11 @@ def list_bars(q: str = "", metro: str = "", category: str = "", status: str = ""
         clauses.append(bars.c.rating <= rating_max)
     if rating:
         clauses.append(bars.c.rating >= rating)
+    if rating_count_min is not None:
+        clauses.append(bars.c.rating_count >= rating_count_min)
     with engine.begin() as db:
         total = db.scalar(select(func.count()).select_from(bars).where(*clauses))
-        stmt = select(bars).where(*clauses).order_by(bars.c.search_text, bars.c.id)
+        stmt = select(bars).where(*clauses).order_by(*catalog_order(rating_count_order))
         if not map_view:
             stmt = stmt.offset((page-1)*25).limit(25)
         rows = catalog_rows(db, stmt)
@@ -323,10 +390,11 @@ def import_bars(body: Annotated[list[BarImport], Body(min_length=1)],
 
 
 @app.post("/api/bars/selected")
-def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = False):
+def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = False,
+                  rating_count_order: Literal["asc", "desc"] | None = None):
     """Возвращает отмеченные заведения для таблицы или карты."""
     with engine.connect() as db:
-        stmt = select(bars).where(VISIBLE, bars.c.id.in_(set(ids))).order_by(bars.c.search_text, bars.c.id)
+        stmt = select(bars).where(VISIBLE, bars.c.id.in_(set(ids))).order_by(*catalog_order(rating_count_order))
         matching_ids = db.scalars(stmt.with_only_columns(bars.c.id)).all()
         if not map_view:
             stmt = stmt.offset((page - 1) * 25).limit(25)

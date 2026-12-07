@@ -13,7 +13,7 @@ function formatTimestamp(value:string|null) {
   const utc = /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value+"Z";
   return new Date(utc).toLocaleString("ru-RU");
 }
-const defaults = {q:"", metro:"", category:"", status:"", rating:"0", rating_max:"5"};
+const defaults = {q:"", metro:"", category:"", status:"", rating:"0", rating_max:"5", rating_count_min:""};
 const days:Record<string,string> = {mon:"Пн",tue:"Вт",wed:"Ср",thu:"Чт",fri:"Пт",sat:"Сб",sun:"Вс"};
 
 function External({url,label}:{url:string|null,label?:string}) {
@@ -61,6 +61,7 @@ function App(){
   const [options,setOptions] = useState<{metro:string[],category:string[],status:string[]}>({metro:[],category:[],status:[]});
   const [view,setView] = useState<"table"|"map">("table");
   const [appliedFilters,setAppliedFilters] = useState(defaults);
+  const [ratingCountOrder,setRatingCountOrder] = useState<"desc"|"asc"|null>(null);
   const [page,setPage] = useState(1);
   const [result,setResult] = useState<Result|null>(null);
   const [error,setError] = useState("");
@@ -121,11 +122,12 @@ function App(){
     setError(""); setResult(null);
     const params = new URLSearchParams({page:String(page)});
     if(view==="map") params.set("map_view","true");
-    Object.entries(appliedFilters).forEach(([key,value])=>{if(value) params.set(key,value)});
+    if(ratingCountOrder) params.set("rating_count_order",ratingCountOrder);
+    if(!selectedIds) Object.entries(appliedFilters).forEach(([key,value])=>{if(value) params.set(key,value)});
     const timer = window.setTimeout(async ()=>{
       try{
         const barsRequest = selectedIds
-          ? read("/api/bars/selected?page="+page+"&map_view="+(view==="map"), {
+          ? read("/api/bars/selected?"+params, {
               method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify([...selectedIds])
             })
           : read("/api/bars?"+params);
@@ -134,7 +136,7 @@ function App(){
       }catch{if(!controller.signal.aborted)setError("Не удалось загрузить каталог.")}
     },150);
     return ()=>{clearTimeout(timer); controller.abort()};
-  },[appliedFilters,page,retry,view,selectedIds,tasks]);
+  },[appliedFilters,page,ratingCountOrder,retry,view,selectedIds,tasks]);
   function change(key:keyof typeof defaults,value:string){setFilters(current=>({...current,[key]:value}))}
   useEffect(()=>{
     if(!tasks || !detail || options.status.length) return;
@@ -196,6 +198,10 @@ function App(){
           })}
         </div>
       </div>
+      <label>Оценок от
+        <input type="number" min="0" max="2147483647" step="1" placeholder="Любое"
+          value={filters.rating_count_min} onChange={e=>change("rating_count_min",e.target.value)}/>
+      </label>
       <div className="filter-actions">
         <button type="submit">Применить фильтр</button>
         <button type="button" disabled={Object.entries(defaults).every(([key,value])=>filters[key as keyof typeof defaults]===value)} onClick={()=>setFilters(defaults)}>Сбросить</button>
@@ -215,7 +221,14 @@ function App(){
       {exportError && <span role="alert">{exportError}</span>}
     </section>
     {result && view==="map" && <BarMap bars={result.items} onSelect={openBar}/>}
-    {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг","Оценок","Телефон"].map(x=><th key={x}>{x}</th>)}</tr></thead>
+    {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг"].map(x=><th key={x}>{x}</th>)}
+      <th aria-sort={ratingCountOrder==="desc"?"descending":ratingCountOrder==="asc"?"ascending":"none"}>
+        <button type="button" className="sort-heading" aria-label={ratingCountOrder==="asc"?"Сбросить сортировку по оценкам":
+          ratingCountOrder==="desc"?"Сортировать по количеству оценок по возрастанию":"Сортировать по количеству оценок по убыванию"}
+          onClick={()=>{setRatingCountOrder(order=>order===null?"desc":order==="desc"?"asc":null);setPage(1)}}>
+          Оценок <span aria-hidden="true">{ratingCountOrder==="desc"?"↓":ratingCountOrder==="asc"?"↑":"↕"}</span>
+        </button>
+      </th><th>Телефон</th></tr></thead>
     <tbody>{result.items.map(b=><tr key={b.id}><td className="pick-cell"><input type="checkbox" aria-label={`Выбрать «${b.name}»`} checked={selected.has(b.id)} onChange={e=>selectBars([b.id],e.target.checked)}/></td><td><button className="name" onClick={()=>openBar(b)}>{b.name}</button><small>{b.address}</small></td>
     <td>{b.status}</td><td><span className="metro">М</span> {b.metro}</td><td>{b.categories.map(x=><span className="tag" key={x}>{x}</span>)}</td>
     <td className="score">{b.rating!==null?"★ "+b.rating.toFixed(1).replace(".",","):"—"}</td><td>{b.rating_count?.toLocaleString("ru-RU") ?? "—"}</td><td>{b.phone.join(", ") || "—"}</td></tr>)}</tbody></table></div> :

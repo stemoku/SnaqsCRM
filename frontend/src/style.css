@@ -22,6 +22,14 @@
 
 .filter-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .filter-actions button[type="submit"] { background: #245746; color: white; border-color: #245746; }
+.sort-heading {display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;color:inherit;font-weight:inherit;white-space:nowrap}
+.sort-heading:hover {text-decoration:underline}
+@media (min-width:851px) {
+  .tools {grid-template-columns:2fr repeat(3,minmax(0,1.2fr)) minmax(100px,1fr) minmax(100px,1fr) auto}
+}
+@media (min-width:851px) and (max-width:1100px) {
+  .tools {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
 
 .selection {display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px}
 .pick {display:inline-flex;align-items:center;gap:8px;cursor:pointer}

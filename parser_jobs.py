@@ -15,6 +15,9 @@ jobs = Table("parser_jobs", metadata,
              Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
              Column("error", String))
 
+info_retries = Table("parser_info_retries", metadata,
+                     Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True))
+
 
 checks = Table("venue_checks", metadata,
                Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True),
@@ -63,13 +66,16 @@ def successful_link_jobs():
 
 def job_records():
     recheck_of = select(recheck_targets.c.source_job_id).where(recheck_targets.c.job_id == jobs.c.id).limit(1)
-    return select(jobs, recheck_of.scalar_subquery().label("recheck_of"))
+    retry_unprocessed = select(info_retries.c.job_id).where(info_retries.c.job_id == jobs.c.id).exists()
+    return select(jobs, recheck_of.scalar_subquery().label("recheck_of"),
+                  retry_unprocessed.label("retry_unprocessed"))
 
 
 def verification_bars(db, job_id):
-    """Выбирает каталог целиком либо набор баров для перепроверки."""
+    """Выбирает бары без результата в этой задаче или более новой проверке."""
     targets = select(recheck_targets.c.bar_id).where(recheck_targets.c.job_id == job_id)
-    query = select(bars.c.id, bars.c.name, bars.c.ypage).where(~bars.c.is_deleted)
+    checked = select(checks.c.bar_id).where(checks.c.job_id >= job_id)
+    query = select(bars.c.id, bars.c.name, bars.c.ypage).where(~bars.c.is_deleted, bars.c.id.not_in(checked))
     if db.scalar(targets.limit(1)) is not None:
         query = query.where(bars.c.id.in_(targets))
     return db.execute(query.order_by(bars.c.id)).all()

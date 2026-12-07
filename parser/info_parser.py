@@ -15,8 +15,9 @@ from selenium.webdriver.support import expected_conditions as EC
 
 from soup_parser import SoupContentParser
 from utils import json_pattern
-from utils.constants import get_parsed_files, get_parsed_stations
+from utils.constants import get_parsed_stations
 from utils.browser import create_chrome_driver, save_error_screenshot
+from utils.checkpoints import links_by_station, progress_path, read_links, read_unprocessed, resume_position, write_json
 from utils.constants import type_org_mapping
 
 
@@ -36,45 +37,41 @@ class Parser:
         self.retry_delay = retry_delay
         self.page_timeout = page_timeout
 
-    def parse_data(self, hrefs, output_name, station=None, *, save_to_catalog=False):
+    def parse_data(self, hrefs, output_name, station=None, *, save_to_catalog=False, retry_unprocessed=False):
         if save_to_catalog:
             from catalog import upsert_rows, yandex_org_id
             from models import BarImport
 
         self.driver.maximize_window()
         parent_handle = self.driver.window_handles[0]
-        outputs = []
-        saved_ids = set()
         duplicates = 0
-        output_dir = 'result_output'
-        os.makedirs(output_dir, exist_ok=True)
+        output_dir = Path('result_output')
         station_name = station or output_name
-        failure_path = Path(output_dir) / 'unprocessed.json'
+        failure_path = output_dir / 'unprocessed.json'
+        unprocessed = read_unprocessed(failure_path)
+        json_path = output_dir / (output_name + '.json')
         try:
-            failure_data = json.loads(failure_path.read_text(encoding='utf-8'))
-            unprocessed = failure_data.get('unprocessed', []) if isinstance(failure_data, dict) else []
+            outputs = json.loads(json_path.read_text(encoding='utf-8'))
         except FileNotFoundError:
-            unprocessed = []
-        except (json.JSONDecodeError, OSError) as exc:
-            logger.warning("Не удалось прочитать %s: %s", failure_path, reason(exc))
-            unprocessed = []
-        json_path = Path(output_dir) / (output_name + '.json')
+            outputs = []
+        saved_ids = {row['ID'] for row in outputs}
+        saved_urls = {row['ypage'] for row in outputs}
+        start_at = 0 if retry_unprocessed else resume_position(json_path, hrefs)
 
-        def save_outputs():
-            if not outputs:
-                return
-            temporary_path = json_path.with_suffix('.json.tmp')
-            with temporary_path.open('w', encoding='utf-8') as output_file:
-                json.dump(outputs, output_file, ensure_ascii=False, indent=2)
-            temporary_path.replace(json_path)
+        def save_position(position, organization_url):
+            if not retry_unprocessed:
+                write_json(progress_path(json_path), {'position': position, 'link': organization_url})
 
-        def save_unprocessed():
-            temporary_path = failure_path.with_suffix('.json.tmp')
-            temporary_path.write_text(
-                json.dumps({'unprocessed': unprocessed}, ensure_ascii=False, indent=2),
-                encoding='utf-8',
-            )
-            os.replace(temporary_path, failure_path)
+        def already_saved(url):
+            if url in saved_urls:
+                return True
+            if save_to_catalog:
+                try:
+                    org_id = yandex_org_id(url)
+                except ValueError:
+                    return False
+                return (f'yandex:{org_id}' if org_id is not None else url) in saved_ids
+            return False
 
         def update_unprocessed(organization_url, attempts=None, error=None):
             nonlocal unprocessed
@@ -92,7 +89,7 @@ class Parser:
                     'updated_at': datetime.now(timezone.utc).isoformat(),
                 })
             if attempts is not None or len(unprocessed) != old_count:
-                save_unprocessed()
+                write_json(failure_path, {'unprocessed': unprocessed})
 
         def close_organization_tab(handle):
             try:
@@ -115,7 +112,14 @@ class Parser:
             parent_handle = self.driver.window_handles[0]
 
         started = monotonic()
-        for position, organization_url in enumerate(hrefs, 1):
+        if 0 < start_at < len(hrefs):
+            logger.info("%s | продолжаю с карточки %d/%d", station_name, start_at + 1, len(hrefs))
+        for position, organization_url in enumerate(hrefs[start_at:], start_at + 1):
+            if already_saved(organization_url):
+                update_unprocessed(organization_url)
+                save_position(position, organization_url)
+                logger.info("%s | карточка %d/%d уже сохранена", station_name, position, len(hrefs))
+                continue
             last_error = None
             succeeded = False
             attempts_made = 0
@@ -157,8 +161,7 @@ class Parser:
                         try:
                             restart_driver()
                         except Exception as restart_error:
-                            last_error = f'{last_error}; browser restart failed: {restart_error}'
-                            break
+                            raise RuntimeError(f"Не удалось перезапустить Chromium: {reason(restart_error)}") from restart_error
                 else:
                     close_organization_tab(child_handle)
                     if save_to_catalog:
@@ -177,29 +180,31 @@ class Parser:
                             ) from exc
                         saved_ids.add(data['ID'])
                     outputs.append(data)
+                    saved_urls.add(data['ypage'])
+                    write_json(json_path, outputs)
                     succeeded = True
                     update_unprocessed(organization_url)
                     message = "загружена в каталог" if save_to_catalog else "прочитана"
                     logger.info("%s | карточка %d/%d %s: %s", station_name, position, len(hrefs), message, name)
-                    if len(outputs) % 100 == 0:
-                        save_outputs()
                     break
             if not succeeded:
                 logger.error("%s | пропущена карточка %d/%d после %d попыток | %s | %s", station_name, position, len(hrefs), attempts_made, organization_url, last_error)
                 update_unprocessed(organization_url, attempts_made, last_error)
 
-        save_outputs()
-        logger.info("%s | обработано: %d | сохранено: %d | повторов: %d | пропущено: %d | %.1f с",
-                    station_name, len(hrefs), len(outputs), duplicates, len(hrefs) - len(outputs) - duplicates,
+            save_position(position, organization_url)
+        skipped = sum(item['station'] == station_name for item in unprocessed)
+        logger.info("%s | обработано: %d | сохранено: %d | повторов за запуск: %d | пропущено: %d | %.1f с",
+                    station_name, len(hrefs), len(outputs), duplicates, skipped,
                     monotonic() - started)
         self.driver.quit()
 
 
-def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *, save_to_catalog=False):
+def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *,
+         save_to_catalog=False, retry_unprocessed=False):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
-    links_dir = f'links/{type_org}'
-    if not os.path.isdir(links_dir):
+    links_dir = Path('links') / type_org
+    if not retry_unprocessed and not links_dir.is_dir():
         logger.warning("Каталог ссылок отсутствует: %s", links_dir)
         return
     if save_to_catalog:
@@ -207,26 +212,17 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
 
         with engine.begin() as db:
             prepare_schema(db)
-    files = os.listdir(links_dir)
-    files_set = set(files)
-    stations = get_parsed_stations(type_org)
-    parsed_stations = get_parsed_files(type_org)
+    failed_by_station = links_by_station(read_unprocessed(Path('result_output/unprocessed.json'))) if retry_unprocessed else {}
+    stations = list(failed_by_station) if retry_unprocessed else get_parsed_stations(type_org)
     total_stations = len(stations)
     logger.info("Сбор карточек | станций: %d | ожидание заголовка: %g с | попыток: %d", total_stations, page_timeout, max_retries)
     processed_stations = 0
     for idx, station in enumerate(stations, start=1):
-        if station in parsed_stations:
-            logger.info("Станция %d/%d: %s | результат уже существует", idx, total_stations, station)
-            continue
-
         target_file = f"Москва Метро {station} {type_org_mapping[type_org]}.json"
-        if target_file not in files_set:
-            logger.warning("Станция %d/%d: %s | файл не найден: %s", idx, total_stations, station, target_file)
+        hrefs = failed_by_station[station] if retry_unprocessed else read_links(links_dir / target_file)
+        if not retry_unprocessed and resume_position(Path('result_output') / target_file, hrefs) == len(hrefs):
+            logger.info("Станция %d/%d: %s | ссылки уже обработаны", idx, total_stations, station)
             continue
-
-        json_path = os.path.join('links', type_org, target_file)
-        with open(json_path, 'r', encoding='utf-8') as f:
-            hrefs = json.load(f)['1']
 
         output_name = os.path.splitext(target_file)[0]
         logger.info("Станция %d/%d: %s | запускаю Chromium", idx, total_stations, station)
@@ -241,7 +237,8 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
             page_timeout=page_timeout,
         )
         try:
-            parser.parse_data(hrefs, output_name, station=station, save_to_catalog=save_to_catalog)
+            parser.parse_data(hrefs, output_name, station=station, save_to_catalog=save_to_catalog,
+                              retry_unprocessed=retry_unprocessed)
         except Exception:
             save_error_screenshot(parser.driver, 'info', station)
             try:
@@ -261,6 +258,7 @@ if __name__ == "__main__":
     cli.add_argument("--retry-delay", type=float, default=float(os.getenv('INFO_RETRY_DELAY', '2')))
     cli.add_argument("--page-timeout", type=float, default=float(os.getenv('INFO_PAGE_TIMEOUT', '30')))
     cli.add_argument("--save-to-catalog", action="store_true", help="Save each parsed organization to the catalog")
+    cli.add_argument("--retry-unprocessed", action="store_true", help="Retry pending links from unprocessed.json")
     args = cli.parse_args()
     main(args.type_org, args.format, args.retries, args.retry_delay, args.page_timeout,
-         save_to_catalog=args.save_to_catalog)
+         save_to_catalog=args.save_to_catalog, retry_unprocessed=args.retry_unprocessed)

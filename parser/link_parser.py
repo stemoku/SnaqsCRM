@@ -1,7 +1,7 @@
 import os
 import random
-import json
 import argparse
+from pathlib import Path
 from time import monotonic, sleep
 from utils.progress import logger, reason
 
@@ -17,8 +17,9 @@ from selenium.common.exceptions import (
 )
 
 
-from utils.constants import ACCEPT_BUTTON, get_metro_stations_by_line, get_metro_lines, get_parsed_stations, type_org_mapping
+from utils.constants import ACCEPT_BUTTON, get_metro_stations_by_line, get_metro_lines, type_org_mapping
 from utils.browser import create_chrome_driver, save_error_screenshot
+from utils.checkpoints import read_links, write_json
 
 class LinksCollector:
 
@@ -159,27 +160,31 @@ class LinksCollector:
         else:
             logger.warning("%s | исчерпан лимит ошибок и проверок без новых ссылок (%d)", place, self.max_errors)
 
-        directory = f'links/{type_org}'
-        if not os.path.exists(directory):
-            os.makedirs(directory)
+        output = Path('links') / type_org / f'{request}.json'
         self.driver.quit()
-        with open(f'{directory}/{request}.json', 'w', encoding='utf-8') as file:
-            json.dump({'1': organizations_hrefs}, file, ensure_ascii=False, indent=2)
-
-
-        logger.info("%s | сохранено ссылок: %d | %s/%s.json", place, len(organizations_hrefs), directory, request)
+        write_json(output, {'1': [url for url in organizations_hrefs if url]})
+        logger.info("%s | сохранено ссылок: %d | %s", place, len(organizations_hrefs), output)
 
 
 def main(type_org='bar', city='Москва'):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
-    parsed_stations = get_parsed_stations(type_org)
     work_items = []
+    seen = set()
     for line in get_metro_lines():
         if "МЦД" in line or "Троицкая" in line:
             continue
         for station in get_metro_stations_by_line(line):
-            if station in parsed_stations:
+            if station in seen:
+                continue
+            seen.add(station)
+            output = Path('links') / type_org / f'{city} Метро {station} {type_org_mapping[type_org]}.json'
+            try:
+                read_links(output)
+            except (FileNotFoundError, ValueError):
+                pass
+            else:
+                logger.info("%s | ссылки уже сохранены", station)
                 continue
             work_items.append((line, station))
 

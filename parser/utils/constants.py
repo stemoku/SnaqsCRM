@@ -81,11 +81,3 @@ def get_parsed_stations(type_org='bar'):
         if match:
             result.append(match.group(1))
     return result
-
-def get_parsed_files(type_org='bar'):
-    directory = 'result_output'
-    if not os.path.isdir(directory):
-        return []
-    suffix = re.escape(type_org_mapping.get(type_org, type_org))
-    pattern = re.compile(rf'Москва Метро (.+) {suffix}\.json')
-    return sorted(match[1] for name in os.listdir(directory) if (match := pattern.fullmatch(name)))
