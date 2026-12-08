@@ -24,6 +24,10 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     environment:
       DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
+      FORWARDED_ALLOW_IPS: 127.0.0.1,172.30.215.2
+    networks:
+      default: {}
+      proxy: {}
     depends_on:
       db:
         condition: service_healthy
@@ -40,7 +44,34 @@ services:
     depends_on:
       app:
         condition: service_healthy
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    environment:
+      SNAQS_HTTPS_HOST: ${SNAQS_HTTPS_HOST:?set SNAQS_HTTPS_HOST in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      proxy:
+        ipv4_address: 172.30.215.2
+    depends_on:
+      app:
+        condition: service_healthy
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.215.0/29
+
 volumes:
   parser_data:
   data:
-
+  caddy_data:
+  caddy_config:
