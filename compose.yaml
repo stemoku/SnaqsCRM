@@ -27,7 +27,8 @@ services:
       FORWARDED_ALLOW_IPS: 127.0.0.1,172.30.215.2
     networks:
       default: {}
-      proxy: {}
+      proxy:
+        ipv4_address: 172.30.215.3
     depends_on:
       db:
         condition: service_healthy
