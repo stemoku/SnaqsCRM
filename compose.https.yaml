@@ -1,0 +1,36 @@
+services:
+  app:
+    environment:
+      FORWARDED_ALLOW_IPS: 127.0.0.1,172.30.215.2
+    networks:
+      default: {}
+      proxy: {}
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    environment:
+      SNAQS_HTTPS_HOST: ${SNAQS_HTTPS_HOST:?set SNAQS_HTTPS_HOST in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      proxy:
+        ipv4_address: 172.30.215.2
+    depends_on:
+      app:
+        condition: service_healthy
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.215.0/29
+
+volumes:
+  caddy_data:
+  caddy_config:

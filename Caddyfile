@@ -1,0 +1,13 @@
+{
+	default_sni {$SNAQS_HTTPS_HOST}
+}
+
+https://{$SNAQS_HTTPS_HOST} {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory {
+			profile shortlived
+		}
+	}
+
+	reverse_proxy app:8000
+}
