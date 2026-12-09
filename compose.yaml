@@ -51,6 +51,9 @@ services:
     restart: unless-stopped
     environment:
       SNAQS_HTTPS_HOST: ${SNAQS_HTTPS_HOST:?set SNAQS_HTTPS_HOST in .env}
+    dns:
+      - ${SNAQS_CADDY_DNS:-1.1.1.1}
+      - 8.8.8.8
     ports:
       - "80:80"
       - "443:443"
