@@ -14,7 +14,7 @@ const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
 type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[],
-  failed_links?:number,failed_links_error?:string};
+  failed_links?:number,failed_links_error?:string,has_error_screenshot:boolean};
 type JobAction = "cancel"|"resume"|"retry-unprocessed";
 
 function CancelJobButton({job,busy,cancel}:{job:Job,busy:boolean,cancel:()=>void}){
@@ -77,6 +77,7 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     }
   }
 
+  const canDownloadScreenshot=log?.job.status==="failed" && log.has_error_screenshot;
   return <section><button onClick={back}>К списку задач</button>
     <div className="head"><h2>Задача № {id}</h2>
       {log && (log.job.status==="failed" || log.job.status==="cancelled"
@@ -99,8 +100,11 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
       }))}/>}
     <h3>Журнал выполнения</h3>
     {failed && <p role="alert">Не удалось загрузить журнал. Повторяем запрос…</p>}
+    {(log?.text || canDownloadScreenshot) && <div className="selection">
+      {log?.text && <a href={endpoint+"/"+id+"/log?download=true"}>Скачать полный журнал</a>}
+      {canDownloadScreenshot && <a href={endpoint+"/"+id+"/error-screenshot"}>Скачать скриншот ошибки</a>}
+    </div>}
     {log?.text ? <>
-      <a href={endpoint+"/"+id+"/log?download=true"}>Скачать полный журнал</a>
       {log.truncated && <p>Показаны последние 64 КиБ.</p>}
       <pre className="job-log">{log.text}</pre>
     </> : <p>{log?"Записей в журнале пока нет.":"Загрузка…"}</p>}

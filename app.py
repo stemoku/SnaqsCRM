@@ -228,6 +228,28 @@ def recheck_bars(job_id: int, body: RecheckRequest):
         return {"id": recheck_id, "status": "queued"}
 
 
+def latest_error_screenshot(job_id: int):
+    """Находит последний PNG в папке ошибок задачи."""
+    directory = JOB_DATA.resolve() / str(job_id) / "result_output" / "errors"
+    if directory.resolve() != directory:
+        return None
+    screenshots = (path for path in directory.glob("*.png") if not path.is_symlink() and path.is_file())
+    return max(screenshots, default=None)
+
+
+@app.get("/api/parser/jobs/{job_id}/error-screenshot", response_class=FileResponse)
+def download_error_screenshot(job_id: int):
+    """Скачивает последний снимок браузера из задачи с ошибкой."""
+    with engine.connect() as db:
+        status = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id))
+    if status is None:
+        raise HTTPException(404, "Задача не найдена")
+    screenshot = latest_error_screenshot(job_id) if status == "failed" else None
+    if screenshot is None:
+        raise HTTPException(404, "Скриншот ошибки отсутствует")
+    return FileResponse(screenshot, media_type="image/png", filename=screenshot.name)
+
+
 @app.get("/api/parser/jobs/{job_id}/log")
 def parser_log(job_id: int, download: bool = False):
     """Возвращает последние 64 КиБ журнала или полный файл задачи."""
@@ -267,7 +289,9 @@ def parser_log(job_id: int, download: bool = False):
                                  checks.c.job_id == job_id, checks.c.result.in_(("candidate", "unknown")))
             findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
-    return {"job": dict(job), "text": content, "truncated": size > 65536, **report}
+    has_error_screenshot = job["status"] == "failed" and latest_error_screenshot(job_id) is not None
+    return {"job": dict(job), "text": content, "truncated": size > 65536,
+            "has_error_screenshot": has_error_screenshot, **report}
 
 
 @app.get("/api/parser/jobs")
