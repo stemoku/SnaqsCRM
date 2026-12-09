@@ -11,15 +11,22 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
+    InvalidSessionIdException,
+    NoSuchWindowException,
     StaleElementReferenceException,
     MoveTargetOutOfBoundsException,
     TimeoutException,
+    WebDriverException,
 )
 
 
 from utils.constants import ACCEPT_BUTTON, get_metro_stations_by_line, get_metro_lines, type_org_mapping
-from utils.browser import create_chrome_driver, save_error_screenshot
+from utils.browser import close_chrome_driver, create_chrome_driver, open_browser_page, save_error_screenshot
 from utils.checkpoints import read_links, write_json
+
+STATION_ATTEMPTS = 3
+STATION_RETRY_DELAY = 2
+
 
 class LinksCollector:
 
@@ -30,7 +37,6 @@ class LinksCollector:
                  accept_button=ACCEPT_BUTTON,
                  accept=False):
         self.driver = driver
-        self.slider = None
         self.max_errors = max_errors
         self.link = link
         self.accept_button = accept_button
@@ -44,7 +50,7 @@ class LinksCollector:
 
     def _open_page(self, request):
         logger.info("Открываю карту для поиска: %s", request)
-        self.driver.get(self.link)
+        open_browser_page(self.driver, self.link)
         sleep(random.uniform(1, 2))
         wait = WebDriverWait(self.driver, 20)
         # click container to focus search
@@ -58,24 +64,10 @@ class LinksCollector:
         # Нажимаем на кнопку поиска
         sleep(random.uniform(1.4, 2))
         logger.info("Запрос отправлен. Ожидаю список заведений")
-        self.slider = self.driver.find_element(By.CLASS_NAME, 'scroll__scrollbar-thumb')
+        wait.until(EC.presence_of_element_located((By.CLASS_NAME, 'scroll__scrollbar-thumb')))
 
         if self.accept:
-        # Соглашение куки
-            flag = True
-            count = 0
-            while flag:
-                try:
-                    count += 1
-                    sleep(3)
-                    self.driver.find_element(By.XPATH, self.accept_button).click()
-                    flag = False
-                except:
-                    if count > 5:
-                        self.driver.quit()
-                        self._init_driver()
-                        self._open_page(request)
-                    flag = True
+            wait.until(EC.element_to_be_clickable((By.XPATH, self.accept_button))).click()
 
     def _scroll_results(self, offset: int = 40, max_retries: int = 3) -> bool:
         """
@@ -151,6 +143,8 @@ class LinksCollector:
                     link_number.append(len(organizations_hrefs))
 
                 sleep(random.uniform(0.05, 0.1))
+            except (InvalidSessionIdException, NoSuchWindowException):
+                raise
             except Exception as exc:
                 errors += 1
                 logger.warning("%s | после %d прокруток | сбой %d/%d: %s", place, count, errors, self.max_errors, reason(exc))
@@ -161,9 +155,38 @@ class LinksCollector:
             logger.warning("%s | исчерпан лимит ошибок и проверок без новых ссылок (%d)", place, self.max_errors)
 
         output = Path('links') / type_org / f'{request}.json'
-        self.driver.quit()
         write_json(output, {'1': [url for url in organizations_hrefs if url]})
         logger.info("%s | сохранено ссылок: %d | %s", place, len(organizations_hrefs), output)
+
+
+def collect_station(city, station, type_org):
+    """Повторяет сбор на одной станции при сбое Chromium или ожидания страницы."""
+    driver = None
+    try:
+        for attempt in range(1, STATION_ATTEMPTS + 1):
+            logger.info("%s | попытка %d/%d", station, attempt, STATION_ATTEMPTS)
+            try:
+                if driver is None:
+                    logger.info("%s | запускаю Chromium", station)
+                    driver = create_chrome_driver()
+                LinksCollector(driver).run(city, f"Метро {station}", type_org_mapping[type_org], type_org)
+                return
+            except WebDriverException as exc:
+                failure = reason(exc)
+                if attempt == STATION_ATTEMPTS:
+                    raise RuntimeError(f"{station} | сбор ссылок не удался после {attempt} попыток | {failure}") from exc
+                delay = STATION_RETRY_DELAY * attempt
+                logger.warning("%s | попытка %d/%d: %s | повтор через %d с",
+                               station, attempt, STATION_ATTEMPTS, failure, delay)
+                if attempt + 1 == STATION_ATTEMPTS or isinstance(exc, (InvalidSessionIdException, NoSuchWindowException)):
+                    close_chrome_driver(driver)
+                    driver = None
+                sleep(delay)
+    except Exception:
+        save_error_screenshot(driver, 'links', f'{type_org}_{station}')
+        raise
+    finally:
+        close_chrome_driver(driver)
 
 
 def main(type_org='bar', city='Москва'):
@@ -193,25 +216,9 @@ def main(type_org='bar', city='Москва'):
 
     for idx, (line, station) in enumerate(work_items, start=1):
         started = monotonic()
-        logger.info("Станция %d/%d: %s | линия: %s | запускаю Chromium", idx, total, station, line)
-        place = f"Метро {station}"
+        logger.info("Станция %d/%d: %s | линия: %s", idx, total, station, line)
         sleep(1)
-        driver = create_chrome_driver()
-        grabber = LinksCollector(driver)
-        try:
-            grabber.run(
-                city=city,
-                place=place,
-                type_org_ru=type_org_mapping[type_org],
-                type_org=type_org,
-            )
-        except Exception:
-            save_error_screenshot(driver, 'links', f'{type_org}_{station}')
-            try:
-                driver.quit()
-            except Exception:
-                pass
-            raise
+        collect_station(city, station, type_org)
         logger.info("Завершена станция %d/%d: %s | %.1f с", idx, total, station, monotonic()-started)
 
 

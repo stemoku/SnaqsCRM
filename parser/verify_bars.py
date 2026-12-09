@@ -12,7 +12,7 @@ from catalog import engine
 from models import BarImport
 from parser_jobs import save_verification_result, verification_bars
 from soup_parser import SoupContentParser
-from utils.browser import create_chrome_driver
+from utils.browser import close_chrome_driver, create_chrome_driver, open_browser_page
 from utils.json_pattern import read_card
 from utils.progress import logger, reason
 
@@ -57,7 +57,7 @@ def classify(text, same_card, has_title, working_statuses=()):
 
 def inspect_card(driver, url):
     """Ожидает признаков карточки или явного сообщения карты."""
-    driver.get(url)
+    open_browser_page(driver, url)
     title_seen_at = None
 
     def observe(browser):
@@ -113,7 +113,6 @@ def main(job_id):
             if url:
                 if driver is None:
                     driver = create_chrome_driver()
-                    driver.set_page_load_timeout(30)
                 try:
                     result, message = inspect_card(driver, url)
                     if result == "found":
@@ -128,8 +127,7 @@ def main(job_id):
                 message = save_verification_result(db, job_id, bar.id, url, result, message, details=details)
             logger.info("№%d | %s", bar.id, message)
     finally:
-        if driver is not None:
-            driver.quit()
+        close_chrome_driver(driver)
 
 
 if __name__ == "__main__":

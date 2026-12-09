@@ -10,8 +10,10 @@ from pathlib import Path
 from .progress import logger, reason
 
 from selenium import webdriver
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
 
 
 def chrome_options() -> Options:
@@ -37,13 +39,36 @@ def create_chrome_driver():
     # Yandex Maps returns a plain-text "limited" document to Chromium's
     # HeadlessChrome UA in Docker. Keep the actual browser/version/platform,
     # but expose the equivalent regular Chrome UA for headless requests.
-    user_agent = driver.execute_script("return navigator.userAgent")
-    if "HeadlessChrome/" in user_agent:
-        driver.execute_cdp_cmd(
-            "Network.setUserAgentOverride",
-            {"userAgent": user_agent.replace("HeadlessChrome/", "Chrome/")},
-        )
+    try:
+        driver.set_page_load_timeout(30)
+        user_agent = driver.execute_script("return navigator.userAgent")
+        if "HeadlessChrome/" in user_agent:
+            driver.execute_cdp_cmd(
+                "Network.setUserAgentOverride",
+                {"userAgent": user_agent.replace("HeadlessChrome/", "Chrome/")},
+            )
+    except Exception:
+        close_chrome_driver(driver)
+        raise
     return driver
+
+
+def close_chrome_driver(driver):
+    if driver is None:
+        return
+    try:
+        driver.quit()
+    except Exception as exc:
+        logger.warning("Не удалось завершить Chromium: %s", reason(exc))
+
+
+def open_browser_page(driver, url):
+    """Открывает страницу и сообщает код встроенной страницы ошибки Chromium."""
+    driver.get(url)
+    for element in driver.find_elements(By.CSS_SELECTOR, ".error-code, #error-code"):
+        code = element.text.strip()
+        if re.fullmatch(r"(?:NET::)?(?:ERR_|DNS_PROBE_)[A-Z0-9_]+", code):
+            raise WebDriverException(f"Страница ошибки Chromium: {code}")
 
 
 def save_error_screenshot(driver, stage: str, context: str, output_dir="result_output/errors"):

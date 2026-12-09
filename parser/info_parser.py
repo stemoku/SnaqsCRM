@@ -16,7 +16,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from soup_parser import SoupContentParser
 from utils import json_pattern
 from utils.constants import get_parsed_stations
-from utils.browser import create_chrome_driver, save_error_screenshot
+from utils.browser import create_chrome_driver, open_browser_page, save_error_screenshot
 from utils.checkpoints import links_by_station, progress_path, read_links, read_unprocessed, resume_position, write_json
 from utils.constants import type_org_mapping
 
@@ -132,7 +132,7 @@ class Parser:
                     self.driver.execute_script("window.open('about:blank', 'org_tab');")
                     child_handle = next(handle for handle in self.driver.window_handles if handle != parent_handle)
                     self.driver.switch_to.window(child_handle)
-                    self.driver.get(organization_url)
+                    open_browser_page(self.driver, organization_url)
                     WebDriverWait(self.driver, self.page_timeout).until(
                         EC.presence_of_element_located((By.CSS_SELECTOR, 'h1.orgpage-header-view__header'))
                     )
