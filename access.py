@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import hmac
 import secrets
+from string import ascii_letters, punctuation
 
 from sqlalchemy import BigInteger, Boolean, false, update, Column, LargeBinary, String, Table, delete, insert, select
 from sqlalchemy.exc import IntegrityError
@@ -14,6 +15,8 @@ from starlette.responses import RedirectResponse, Response
 
 from catalog import engine, metadata
 
+
+PASSWORD_CHARACTERS = frozenset(ascii_letters + punctuation)
 
 accounts = Table("catalog_accounts", metadata,
                  Column("username", String(128), primary_key=True),
@@ -29,17 +32,19 @@ def password_digest(password, salt):
 
 def grant(username, password):
     """Создаёт учётную запись с обязательной сменой временного пароля."""
-    if not username.strip() or len(username) > 128 or ":" in username:
-        raise ValueError("Введите логин длиной до 128 символов без двоеточия.")
+    if not username.strip() or len(username) > 64 or ":" in username:
+        raise ValueError("Введите логин длиной до 64 символов без двоеточия.")
     credentials = new_credentials(password)
     with engine.begin() as db:
         db.execute(insert(accounts).values(username=username, must_change=True, **credentials))
 
 
 def new_credentials(password):
-    """Проверяет длину пароля и возвращает свежую соль и хеш."""
-    if not 12 <= len(password) <= 256:
-        raise ValueError("Пароль должен содержать от 12 до 256 символов.")
+    """Проверяет новый пароль и возвращает свежую соль и хеш."""
+    if not 10 <= len(password) <= 64:
+        raise ValueError("Пароль должен содержать от 10 до 64 символов.")
+    if any(character not in PASSWORD_CHARACTERS for character in password):
+        raise ValueError("Пароль может содержать только латинские буквы A–Z, a–z и знаки пунктуации ASCII.")
     salt = secrets.token_bytes(16)
     return {"salt": salt, "digest": password_digest(password, salt)}
 

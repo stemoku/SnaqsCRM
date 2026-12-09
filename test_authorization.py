@@ -2,7 +2,6 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from secrets import token_urlsafe
 from unittest.mock import patch
 
 from fastapi.staticfiles import StaticFiles
@@ -40,7 +39,9 @@ class CatalogAuthorizationTest(unittest.TestCase):
             routes = [(method, route.path.replace("{bar_id}", "1"))
                       for route in app.routes for method in sorted(getattr(route, "methods", ())) if route.path != "/login"]
             routes.extend([("GET", "/"), ("GET", "/sw.js"), ("HEAD", "/sw.js")])
-            temp, personal, replacement = (token_urlsafe(24) for _ in range(3))
+            temp = "Temporary-Test!Password"
+            personal = "Personal!@"
+            replacement = "Replacement-Test!Password"
             user = "test-user"
             access.grant(user, temp)
 
@@ -74,6 +75,13 @@ class CatalogAuthorizationTest(unittest.TestCase):
                 else:
                     self.assertEqual(response.status_code, 403, (method, path))
             self.assertEqual(client.get("/account/password").status_code, 200)
+            for invalid_character in ("1", " ", "я", "—"):
+                with self.subTest(invalid_character=invalid_character):
+                    invalid = personal + invalid_character
+                    rejected = client.post("/account/password", json={"password": invalid, "confirmation": invalid},
+                                           headers={"X-Snaqs-Action": "change-password"})
+                    self.assertEqual(rejected.status_code, 400)
+                    self.assertIn("латинские буквы", rejected.json()["detail"])
             passwords = {"password": personal, "confirmation": personal}
             self.assertEqual(client.post("/account/password", json=passwords).status_code, 403)
             changed = client.post("/account/password", json=passwords,
