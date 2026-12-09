@@ -42,8 +42,14 @@ class CatalogAuthorizationTest(unittest.TestCase):
             temp = "Temporary-Test!Password"
             personal = "Personal!@"
             replacement = "Replacement-Test!Password"
-            user = "test-user"
+            for invalid_user in ("ab", "test-user", "тест", "test user"):
+                with self.subTest(username=invalid_user):
+                    with self.assertRaisesRegex(ValueError, "латинские буквы"):
+                        access.grant(invalid_user, temp)
+            user = "Test_user1"
             access.grant(user, temp)
+            with self.assertRaisesRegex(ValueError, "Логин уже существует"):
+                access.grant(user.swapcase(), temp)
 
             def sign_in(password):
                 """Отправляет тестовый запрос входа."""
@@ -104,11 +110,11 @@ class CatalogAuthorizationTest(unittest.TestCase):
             self.assertEqual(client.post("/logout", headers={"x-snaqs-action":"logout"}).status_code, 204)
             self.assertEqual(client.get("/api/bars", headers={"cookie": f"{access.SESSION_COOKIE}={old_cookie}"}).status_code, 401)
             self.assertEqual(sign_in(personal).status_code, 200)
-            access.reset(user, replacement)
+            access.reset(user.swapcase(), replacement)
             denied_everywhere()
             self.assertEqual(sign_in(replacement).status_code, 200)
             self.assertEqual(client.get("/api/bars").status_code, 403)
-            access.revoke(user)
+            access.revoke(user.swapcase())
             denied_everywhere()
 
 

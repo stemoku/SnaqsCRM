@@ -4,9 +4,9 @@ import getpass
 import hashlib
 import hmac
 import secrets
-from string import ascii_letters, punctuation
+from string import ascii_letters, digits, punctuation
 
-from sqlalchemy import BigInteger, Boolean, false, update, Column, LargeBinary, String, Table, delete, insert, select
+from sqlalchemy import BigInteger, Boolean, false, func, update, Column, LargeBinary, String, Table, delete, insert, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
@@ -16,6 +16,7 @@ from starlette.responses import RedirectResponse, Response
 from catalog import engine, metadata
 
 
+USERNAME_CHARACTERS = frozenset(ascii_letters + digits + "_")
 PASSWORD_CHARACTERS = frozenset(ascii_letters + punctuation)
 
 accounts = Table("catalog_accounts", metadata,
@@ -25,6 +26,21 @@ accounts = Table("catalog_accounts", metadata,
                  Column("must_change", Boolean, nullable=False, server_default=false()))
 
 
+def account_exists(db, username):
+    """Проверяет, занят ли логин в любом регистре."""
+    return db.scalar(select(accounts.c.username).where(func.lower(accounts.c.username) == username.lower()).limit(1)) is not None
+
+
+def find_account(db, username):
+    """Находит аккаунт по логину, сохраняя точное совпадение для старых дубликатов."""
+    query = select(accounts)
+    account = db.execute(query.where(accounts.c.username == username)).first()
+    if account is not None:
+        return account
+    matches = db.execute(query.where(func.lower(accounts.c.username) == username.lower()).limit(2)).all()
+    return matches[0] if len(matches) == 1 else None
+
+
 def password_digest(password, salt):
     """Вычисляет хеш пароля с переданной солью."""
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000)
@@ -32,10 +48,14 @@ def password_digest(password, salt):
 
 def grant(username, password):
     """Создаёт учётную запись с обязательной сменой временного пароля."""
-    if not username.strip() or len(username) > 64 or ":" in username:
-        raise ValueError("Введите логин длиной до 64 символов без двоеточия.")
+    if not 3 <= len(username) <= 64 or any(character not in USERNAME_CHARACTERS for character in username):
+        raise ValueError("Логин должен содержать от 3 до 64 символов. "
+                         "Разрешены латинские буквы, цифры и знак подчёркивания (_).")
+    username = username.lower()
     credentials = new_credentials(password)
     with engine.begin() as db:
+        if account_exists(db, username):
+            raise ValueError("Логин уже существует.")
         db.execute(insert(accounts).values(username=username, must_change=True, **credentials))
 
 
@@ -53,12 +73,12 @@ def reset(username, password):
     """Задаёт новый временный пароль и лишает прежние сеансы доступа."""
     credentials = new_credentials(password)
     with engine.begin() as db:
-        row = db.execute(select(accounts).where(accounts.c.username == username)).first()
+        row = find_account(db, username)
         if row is None:
             raise ValueError("Логин не найден.")
         if hmac.compare_digest(password_digest(password, row.salt), row.digest):
             raise ValueError("Введите новый временный пароль.")
-        result = db.execute(update(accounts).where(accounts.c.username == username, accounts.c.digest == row.digest)
+        result = db.execute(update(accounts).where(accounts.c.username == row.username, accounts.c.digest == row.digest)
                             .values(must_change=True, **credentials))
         if not result.rowcount:
             raise ValueError("Учётная запись изменилась. Повторите сброс.")
@@ -79,7 +99,10 @@ def finish_change(account, password):
 def revoke(username):
     """Удаляет учётную запись и возвращает признак успешного отзыва доступа."""
     with engine.begin() as db:
-        return bool(db.execute(delete(accounts).where(accounts.c.username == username)).rowcount)
+        account = find_account(db, username)
+        if account is None:
+            return False
+        return bool(db.execute(delete(accounts).where(accounts.c.username == account.username)).rowcount)
 
 
 SESSION_COOKIE = "snaqs_session"
@@ -101,7 +124,7 @@ def login(username, password):
     if len(username) > 128 or len(password) > 256:
         return None
     with engine.connect() as db:
-        account = db.execute(select(accounts).where(accounts.c.username == username)).first()
+        account = find_account(db, username)
     salt, digest = (account.salt, account.digest) if account else (bytes(16), bytes(32))
     if not hmac.compare_digest(password_digest(password, salt), digest) or account is None:
         return None
@@ -109,7 +132,7 @@ def login(username, password):
     now = int(time.time())
     with engine.begin() as db:
         db.execute(delete(sessions).where(sessions.c.expires <= now))
-        db.execute(insert(sessions).values(token_hash=token_digest(token), username=username,
+        db.execute(insert(sessions).values(token_hash=token_digest(token), username=account.username,
                                            account_salt=salt, expires=now + SESSION_SECONDS))
     return token, account.must_change
 

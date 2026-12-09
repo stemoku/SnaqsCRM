@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from access import accounts, grant
+from access import account_exists, grant
 from catalog import engine, prepare_schema, sources, upsert_rows
 from fixtures import INITIAL_CARDS, source_name
 
@@ -10,7 +10,7 @@ from fixtures import INITIAL_CARDS, source_name
 def main():
     with engine.begin() as db:
         prepare_schema(db)
-        has_user = db.scalar(select(accounts.c.username).where(accounts.c.username == "demo")) is not None
+        has_user = account_exists(db, "demo")
         existing_sources = set(db.scalars(select(sources.c.name)))
 
     if not has_user:
