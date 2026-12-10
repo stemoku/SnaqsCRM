@@ -387,12 +387,13 @@ def list_bars(q: str = "", metro: str = "", category: str = "", status: str = ""
         clauses.append(bars.c.id.in_(select(categories.c.bar_id).where(categories.c.category == category)))
     if rating > rating_max:
         raise HTTPException(422, "Минимальный рейтинг превышает максимальный")
+    effective_rating = func.coalesce(bars.c.rating, 0.0)
     if rating_max < 5:
-        clauses.append(bars.c.rating <= rating_max)
+        clauses.append(effective_rating <= rating_max)
     if rating:
-        clauses.append(bars.c.rating >= rating)
+        clauses.append(effective_rating >= rating)
     if rating_count_min is not None:
-        clauses.append(bars.c.rating_count >= rating_count_min)
+        clauses.append(func.coalesce(bars.c.rating_count, 0) >= rating_count_min)
     with engine.begin() as db:
         total = db.scalar(select(func.count()).select_from(bars).where(*clauses))
         stmt = select(bars).where(*clauses).order_by(*catalog_order(rating_count_order))
