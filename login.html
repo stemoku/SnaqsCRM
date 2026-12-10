@@ -6,16 +6,16 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f6f7f3;color:#20352f;font:16px system-ui}
 header{background:#173c34;color:white;padding:17px 5vw;font-size:24px;font-weight:700}
-main{max-width:400px;margin:9vh auto;padding:28px;background:white;border:1px solid #d9dfd6;border-radius:12px}
+main{width:min(400px,calc(100% - 32px));margin:clamp(16px,9vh,72px) auto;padding:clamp(16px,6vw,28px);background:white;border:1px solid #d9dfd6;border-radius:12px}
 h1{margin:0 0 24px;font-size:30px}label,input,button{display:block;font:inherit}
-input,button{width:100%;padding:11px;border-radius:6px}
+input,button{width:100%;min-height:44px;padding:11px;border-radius:6px}
 input{border:1px solid #bdcbc1;margin:5px 0 18px}button{background:#173c34;color:white;border:0;cursor:pointer}
 [role=alert]{color:#922d27}p:empty{display:none}
 </style>
 <header>Snaqs</header>
 <main><h1>Вход в каталог</h1>
 <form method="post">
-<label>Логин<input id="username" autocomplete="username" maxlength="128" required autofocus></label>
+<label>Логин<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required autofocus></label>
 <label>Пароль<input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
 <button>Войти</button>
 <p role="alert"></p>

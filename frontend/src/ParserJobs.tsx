@@ -82,7 +82,7 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
   const screenshots=log?.error_screenshots ?? [];
   const screenshotUrl=endpoint+"/"+id+"/error-screenshot";
   return <section><button onClick={back}>К списку задач</button>
-    <div className="head"><h2>Задача № {id}</h2>
+    <div className="head job-heading"><h2>Задача № {id}</h2>
       {log && (log.job.status==="failed" || log.job.status==="cancelled"
         ? <button type="button" disabled={acting} onClick={()=>void changeState("resume")}>Продолжить</button>
         : <CancelJobButton job={log.job} busy={acting} cancel={()=>void changeState("cancel")}/>)}

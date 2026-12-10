@@ -1,9 +1,18 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
 import { ParserJobs } from "./ParserJobs";
-import { BarMap } from "./BarMap";
+
+function MapLoadError() {
+  return <div className="empty">
+    <p role="alert">Не удалось загрузить карту.</p>
+    <button type="button" onClick={()=>window.location.reload()}>Перезагрузить страницу</button>
+  </div>;
+}
+
+const BarMap = lazy(() => import("./BarMap").catch(()=>({default:MapLoadError})));
 
 export type Bar = {id:number, created_at:string|null, updated_at:string|null, status:string, name:string, address:string, metro:string, rating:number|null,
   rating_count:number|null, website:string|null, ypage:string|null, phone:string[], social:string[], opening_hours:Record<string,string>, categories:string[]};
@@ -88,7 +97,11 @@ function App(){
       if(!res.ok) throw new Error();
       const url = URL.createObjectURL(await res.blob());
       const link = document.createElement("a");
-      link.href=url;link.download="bars.xlsx";link.click();
+      link.href=url;
+      link.download="bars.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
       window.setTimeout(()=>URL.revokeObjectURL(url),60000);
     }catch{setExportError("Не удалось скачать Excel. Повторите попытку.")}
     finally{setExporting(false)}
@@ -160,6 +173,8 @@ function App(){
     dialog?.showModal();
     return ()=>dialog?.close();
   },[detail]);
+  const ratingMiddle = (Number(filters.rating) + Number(filters.rating_max)) / 10;
+  const ratingSplit = `calc(${ratingMiddle * 100}% + ${9 - 18 * ratingMiddle}px)`;
   return <><header><div className="wrap brand"><i aria-hidden="true">S</i>Snaqs<button style={{marginLeft:"auto"}} onClick={async()=>{
       try {
         const res=await catalogFetch("/logout",{method:"POST",headers:{"X-Snaqs-Action":"logout"}});
@@ -182,26 +197,25 @@ function App(){
       <label>Статус<select value={filters.status} onChange={e=>change("status",e.target.value)}>
         <option value="">Активные статусы</option><option value="all">Все статусы</option>
         {options.status.map(x=><option key={x}>{x}</option>)}</select></label>
-      <div className="rating-filter" role="group" aria-label="Диапазон рейтинга">
-        Рейтинг {Number(filters.rating).toFixed(1).replace(".", ",")} – {Number(filters.rating_max).toFixed(1).replace(".", ",")}
-        <div className="rating-slider">
-          <div className="rating-track"><span style={{left:Number(filters.rating)*20+"%", right:(5-Number(filters.rating_max))*20+"%"}}/></div>
-          {(["rating","rating_max"] as const).map(key=>{
-            const lower = key==="rating";
-            // Divide the hit area between the thumb centres, including coincident thumbs.
-            const middle = (Number(filters.rating)+Number(filters.rating_max))/10;
-            const split = `calc(${middle*100}% + ${9-18*middle}px)`;
-            return <input key={key} type="range" min="0" max="5" step="0.1" value={filters[key]}
-              aria-label={lower?"Минимальный рейтинг":"Максимальный рейтинг"}
-              style={{clipPath:lower?`inset(0 calc(100% - ${split}) 0 0)`:`inset(0 0 0 ${split})`}}
-              onChange={e=>change(key,String(lower?Math.min(+e.target.value,+filters.rating_max):Math.max(+e.target.value,+filters.rating)))}/>;
-          })}
-        </div>
-      </div>
       <label>Оценок от
         <input type="number" min="0" max="2147483647" step="1" placeholder="Любое"
           value={filters.rating_count_min} onChange={e=>change("rating_count_min",e.target.value)}/>
       </label>
+      <div className="rating-filter" role="group" aria-label="Диапазон рейтинга">
+        Рейтинг {Number(filters.rating).toFixed(1).replace(".", ",")} – {Number(filters.rating_max).toFixed(1).replace(".", ",")}
+        <div className="rating-slider" style={{"--rating-split":ratingSplit} as CSSProperties}>
+          <div className="rating-track"><span style={{left:Number(filters.rating)*20+"%", right:(5-Number(filters.rating_max))*20+"%"}}/></div>
+          {(["rating","rating_max"] as const).map(key=>{
+            const lower = key==="rating";
+            return <label className="rating-control" key={key}>
+              <span aria-hidden="true">{lower?"От":"До"}</span>
+              <input type="range" min="0" max="5" step="0.1" value={filters[key]}
+                aria-label={lower?"Минимальный рейтинг":"Максимальный рейтинг"}
+                onChange={e=>change(key,String(lower?Math.min(+e.target.value,+filters.rating_max):Math.max(+e.target.value,+filters.rating)))}/>
+            </label>;
+          })}
+        </div>
+      </div>
       <div className="filter-actions">
         <button type="submit">Применить фильтр</button>
         <button type="button" disabled={Object.entries(defaults).every(([key,value])=>filters[key as keyof typeof defaults]===value)} onClick={()=>setFilters(defaults)}>Сбросить</button>
@@ -220,7 +234,9 @@ function App(){
       <button disabled={!selected.size || exporting} onClick={downloadBars}>{exporting?"Подготовка Excel…":"Скачать Excel"}</button>
       {exportError && <span role="alert">{exportError}</span>}
     </section>
-    {result && view==="map" && <BarMap bars={result.items} onSelect={openBar}/>}
+    {result && view==="map" && <Suspense fallback={<div className="empty" role="status">Загрузка карты…</div>}>
+      <BarMap bars={result.items} onSelect={openBar}/>
+    </Suspense>}
     {result && view==="table" && (result.items.length ? <div className="scroll"><table><thead><tr><th aria-label="Выбор"></th>{["Заведение","Статус","Метро","Категории","Рейтинг"].map(x=><th key={x}>{x}</th>)}
       <th aria-sort={ratingCountOrder==="desc"?"descending":ratingCountOrder==="asc"?"ascending":"none"}>
         <button type="button" className="sort-heading" aria-label={ratingCountOrder==="asc"?"Сбросить сортировку по оценкам":

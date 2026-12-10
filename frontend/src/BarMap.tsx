@@ -28,7 +28,7 @@ function coordinates(url: string | null): [number, number] | null {
   return null;
 }
 
-export function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>void}) {
+export default function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>void}) {
   const container = useRef<HTMLDivElement>(null);
   const select = useRef(onSelect);
   useEffect(()=>{ select.current = onSelect },[onSelect]);
