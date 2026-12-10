@@ -18,6 +18,11 @@ from selenium.webdriver.common.by import By
 CHROMIUM_ERROR_CODE = re.compile(r"(?:ERR_|DNS_PROBE_)[A-Z0-9_]+")
 
 
+def is_limited_response(text):
+    """Распознаёт страницу Яндекс Карт с единственным сообщением limited."""
+    return text.strip().casefold() == "limited"
+
+
 def chrome_options() -> Options:
     options = Options()
     binary = os.getenv("CHROME_BIN") or shutil.which("chromium") or shutil.which("chromium-browser")

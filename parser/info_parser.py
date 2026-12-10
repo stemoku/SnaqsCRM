@@ -4,29 +4,45 @@ import random
 import argparse
 from pathlib import Path
 from datetime import datetime, timezone
+from math import isfinite
 
 from time import monotonic, sleep
 from utils.progress import logger, reason
 
 from bs4 import BeautifulSoup
-from selenium.common.exceptions import WebDriverException
+from selenium.common.exceptions import StaleElementReferenceException, WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 
 from soup_parser import SoupContentParser
 from utils import json_pattern
 from utils.constants import get_parsed_stations
-from utils.browser import (CHROMIUM_ERROR_CODE, create_chrome_driver, describe_browser_page, open_browser_page,
-                           save_error_screenshot)
+from utils.browser import (CHROMIUM_ERROR_CODE, create_chrome_driver, describe_browser_page, is_limited_response,
+                           open_browser_page, save_error_screenshot)
 from utils.checkpoints import links_by_station, progress_path, read_links, read_unprocessed, resume_position, write_json
 from utils.constants import type_org_mapping
+
+
+DEFAULT_REQUEST_INTERVAL = 3
+LIMITED_RETRY_DELAY = 30
+
+
+class MapsAccessLimited(WebDriverException):
+    """Яндекс Карты вернули страницу ограничения доступа."""
+
+
+def card_header(browser):
+    headers = browser.find_elements(By.CSS_SELECTOR, "h1.orgpage-header-view__header")
+    if not headers and is_limited_response(browser.find_element(By.TAG_NAME, "body").text):
+        raise MapsAccessLimited("Яндекс Карты ограничили доступ к карточке (limited)")
+    return headers
 
 
 class Parser:
     BASE_URL = 'https://yandex.ru/maps'
 
-    def __init__(self, driver, output_format='json', max_retries=3, retry_delay=2, page_timeout=30):
+    def __init__(self, driver, output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *,
+                 request_interval=DEFAULT_REQUEST_INTERVAL):
         self.driver = driver
         self.soup_parser = SoupContentParser()
         if output_format != 'json':
@@ -35,9 +51,20 @@ class Parser:
             raise ValueError("max_retries must be at least 1")
         if retry_delay < 0 or page_timeout <= 0:
             raise ValueError("retry_delay must be non-negative and page_timeout must be positive")
+        if not isfinite(request_interval) or request_interval < 0:
+            raise ValueError("request_interval must be finite and non-negative")
         self.max_retries = max_retries
         self.retry_delay = retry_delay
         self.page_timeout = page_timeout
+        self.request_interval = request_interval
+        self.next_request_at = 0.0
+
+    def open_card(self, url):
+        delay = self.next_request_at - monotonic()
+        if delay > 0:
+            sleep(delay)
+        self.next_request_at = monotonic() + self.request_interval
+        open_browser_page(self.driver, url)
 
     def parse_data(self, hrefs, output_name, station=None, *, station_progress=None,
                    save_to_catalog=False, retry_unprocessed=False):
@@ -142,10 +169,11 @@ class Parser:
                     child_handle = next(handle for handle in self.driver.window_handles if handle != parent_handle)
                     self.driver.switch_to.window(child_handle)
                     stage = "загрузка страницы"
-                    open_browser_page(self.driver, organization_url)
+                    self.open_card(organization_url)
                     stage = "ожидание заголовка карточки"
-                    WebDriverWait(self.driver, self.page_timeout).until(
-                        EC.presence_of_element_located((By.CSS_SELECTOR, 'h1.orgpage-header-view__header')),
+                    WebDriverWait(self.driver, self.page_timeout,
+                                  ignored_exceptions=(StaleElementReferenceException,)).until(
+                        card_header,
                         message=f"За {self.page_timeout:g} с не появился h1.orgpage-header-view__header",
                     )
                     stage = "чтение карточки"
@@ -168,7 +196,8 @@ class Parser:
                     failure = reason(exc)
                     last_error = f"{stage}: {failure}"
                     logger.warning("%s | попытка %d/%d: %s", card_log, attempt, self.max_retries, last_error)
-                    if attempt == self.max_retries and child_handle is not None:
+                    limited = isinstance(exc, MapsAccessLimited)
+                    if child_handle is not None and (limited or attempt == self.max_retries):
                         last_error += " | " + describe_browser_page(self.driver)
                         if isinstance(exc, WebDriverException):
                             error_type = type(exc).__name__
@@ -179,7 +208,12 @@ class Parser:
                             if screenshot:
                                 last_error += f" | скриншот: {screenshot}"
                     close_organization_tab(child_handle)
-                    if attempt < self.max_retries:
+                    if limited:
+                        delay = max(self.retry_delay, LIMITED_RETRY_DELAY) * attempt
+                        self.next_request_at = max(self.next_request_at, monotonic() + delay)
+                        logger.info("%s | ограничение доступа | пауза перед следующим запросом не менее %g с",
+                                    card_log, delay)
+                    elif attempt < self.max_retries:
                         logger.info("%s | через %g с перезапускаю Chromium", card_log, self.retry_delay * attempt)
                         sleep(self.retry_delay * attempt)
                         try:
@@ -223,7 +257,7 @@ class Parser:
 
 
 def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *,
-         save_to_catalog=False, retry_unprocessed=False):
+         save_to_catalog=False, retry_unprocessed=False, request_interval=DEFAULT_REQUEST_INTERVAL):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
     links_dir = Path('links') / type_org
@@ -238,7 +272,10 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
     failed_by_station = links_by_station(read_unprocessed(Path('result_output/unprocessed.json'))) if retry_unprocessed else {}
     stations = list(failed_by_station) if retry_unprocessed else get_parsed_stations(type_org)
     total_stations = len(stations)
-    logger.info("Сбор карточек | станций: %d | ожидание заголовка: %g с | попыток: %d", total_stations, page_timeout, max_retries)
+    parser = Parser(None, output_format=output_format, max_retries=max_retries, retry_delay=retry_delay,
+                    page_timeout=page_timeout, request_interval=request_interval)
+    logger.info("Сбор карточек | станций: %d | ожидание заголовка: %g с | попыток: %d | интервал запросов: %g с",
+                total_stations, page_timeout, max_retries, request_interval)
     processed_stations = 0
     for idx, station in enumerate(stations, start=1):
         target_file = f"Москва Метро {station} {type_org_mapping[type_org]}.json"
@@ -251,14 +288,7 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
         logger.info("Станция %d/%d: %s | запускаю Chromium", idx, total_stations, station)
         logger.info("Вход: %s | карточек: %d | результат: result_output/%s.json", target_file, len(hrefs), output_name)
 
-        driver = create_chrome_driver()
-        parser = Parser(
-            driver,
-            output_format=output_format,
-            max_retries=max_retries,
-            retry_delay=retry_delay,
-            page_timeout=page_timeout,
-        )
+        parser.driver = create_chrome_driver()
         try:
             parser.parse_data(hrefs, output_name, station=station, station_progress=(idx - 1, total_stations),
                               save_to_catalog=save_to_catalog,
@@ -281,8 +311,11 @@ if __name__ == "__main__":
     cli.add_argument("--retries", type=int, default=int(os.getenv('INFO_MAX_RETRIES', '3')))
     cli.add_argument("--retry-delay", type=float, default=float(os.getenv('INFO_RETRY_DELAY', '2')))
     cli.add_argument("--page-timeout", type=float, default=float(os.getenv('INFO_PAGE_TIMEOUT', '30')))
+    cli.add_argument("--request-interval", type=float, default=os.getenv("INFO_REQUEST_INTERVAL", str(DEFAULT_REQUEST_INTERVAL)),
+                     help="Minimum interval between opening card pages, in seconds")
     cli.add_argument("--save-to-catalog", action="store_true", help="Save each parsed organization to the catalog")
     cli.add_argument("--retry-unprocessed", action="store_true", help="Retry pending links from unprocessed.json")
     args = cli.parse_args()
     main(args.type_org, args.format, args.retries, args.retry_delay, args.page_timeout,
-         save_to_catalog=args.save_to_catalog, retry_unprocessed=args.retry_unprocessed)
+         save_to_catalog=args.save_to_catalog, retry_unprocessed=args.retry_unprocessed,
+         request_interval=args.request_interval)

@@ -40,6 +40,7 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
+      INFO_REQUEST_INTERVAL: ${INFO_REQUEST_INTERVAL:-3}
     volumes:
       - parser_data:/data
     depends_on:

@@ -12,7 +12,7 @@ from catalog import engine
 from models import BarImport
 from parser_jobs import save_verification_result, verification_bars
 from soup_parser import SoupContentParser
-from utils.browser import close_chrome_driver, create_chrome_driver, open_browser_page
+from utils.browser import close_chrome_driver, create_chrome_driver, is_limited_response, open_browser_page
 from utils.json_pattern import read_card
 from utils.progress import logger, reason
 
@@ -38,7 +38,7 @@ def card_url(raw):
 def classify(text, same_card, has_title, working_statuses=()):
     """Отличает явное закрытие от режима работы и ошибок загрузки."""
     page_text = text.casefold()
-    if page_text.strip() == "limited":
+    if is_limited_response(page_text):
         return "unknown", "Яндекс Карты ограничили доступ к карточке"
     if any(marker in page_text for marker in ("подтвердите, что вы", "вы не робот", "captcha")):
         return "unknown", "Карта запросила проверку пользователя"
