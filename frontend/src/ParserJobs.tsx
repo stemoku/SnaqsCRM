@@ -14,7 +14,7 @@ const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
 type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[],
-  failed_links?:number,failed_links_error?:string,has_error_screenshot:boolean};
+  failed_links?:number,failed_links_error?:string,has_error_screenshot:boolean,error_screenshots?:string[]};
 type JobAction = "cancel"|"resume"|"retry-unprocessed";
 
 function CancelJobButton({job,busy,cancel}:{job:Job,busy:boolean,cancel:()=>void}){
@@ -77,7 +77,10 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     }
   }
 
-  const canDownloadScreenshot=log?.job.status==="failed" && log.has_error_screenshot;
+  const canDownloadScreenshot=log && log.has_error_screenshot &&
+    (log.job.status==="failed" || (log.job.kind==="info" && log.job.status==="succeeded"));
+  const screenshots=log?.error_screenshots ?? [];
+  const screenshotUrl=endpoint+"/"+id+"/error-screenshot";
   return <section><button onClick={back}>К списку задач</button>
     <div className="head"><h2>Задача № {id}</h2>
       {log && (log.job.status==="failed" || log.job.status==="cancelled"
@@ -102,7 +105,13 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     {failed && <p role="alert">Не удалось загрузить журнал. Повторяем запрос…</p>}
     {(log?.text || canDownloadScreenshot) && <div className="selection">
       {log?.text && <a href={endpoint+"/"+id+"/log?download=true"}>Скачать полный журнал</a>}
-      {canDownloadScreenshot && <a href={endpoint+"/"+id+"/error-screenshot"}>Скачать скриншот ошибки</a>}
+      {canDownloadScreenshot && <a href={screenshotUrl}>Скачать скриншот ошибки</a>}
+      {canDownloadScreenshot && screenshots.length>1 && <details className="job-screenshots">
+        <summary>Все скриншоты ({screenshots.length})</summary>
+        <ul>{screenshots.map(filename=><li key={filename}>
+          <a href={screenshotUrl+"?filename="+encodeURIComponent(filename)}>{filename}</a>
+        </li>)}</ul>
+      </details>}
     </div>}
     {log?.text ? <>
       {log.truncated && <p>Показаны последние 64 КиБ.</p>}

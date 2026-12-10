@@ -42,6 +42,7 @@
 .job-actions {align-items:flex-end}
 .job-actions > button,.job-actions select {height:42px;margin-bottom:0}
 .job-log {white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;background:white;border:1px solid #d9dfd6;border-radius:8px}
+.job-screenshots {max-width:100%;overflow-wrap:anywhere}
 .review-cell:last-child {white-space:normal}
 .review-actions {display:flex;flex-wrap:wrap;gap:6px;min-width:165px}
 .schedule-panel {margin-bottom:16px;padding:14px 16px;background:white;border:1px solid #d9dfd6;border-radius:12px}

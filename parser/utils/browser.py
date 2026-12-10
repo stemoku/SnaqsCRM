@@ -15,6 +15,8 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 
+CHROMIUM_ERROR_CODE = re.compile(r"(?:ERR_|DNS_PROBE_)[A-Z0-9_]+")
+
 
 def chrome_options() -> Options:
     options = Options()
@@ -67,12 +69,22 @@ def open_browser_page(driver, url):
     driver.get(url)
     for element in driver.find_elements(By.CSS_SELECTOR, ".error-code, #error-code"):
         code = element.text.strip()
-        if re.fullmatch(r"(?:NET::)?(?:ERR_|DNS_PROBE_)[A-Z0-9_]+", code):
+        if CHROMIUM_ERROR_CODE.fullmatch(code.removeprefix("NET::")):
             raise WebDriverException(f"Страница ошибки Chromium: {code}")
 
 
-def save_error_screenshot(driver, stage: str, context: str, output_dir="result_output/errors"):
-    """Save the current browser viewport for an unexpected parser error."""
+def describe_browser_page(driver):
+    """Возвращает состояние вкладки для диагностики ошибки загрузки."""
+    try:
+        url, title, ready_state = driver.execute_script("return [location.href, document.title, document.readyState]")
+    except Exception:
+        return "Состояние вкладки недоступно"
+    title = " ".join(str(title or "").split())[:160] or "—"
+    return f"URL вкладки: {url} | заголовок: {title} | readyState: {ready_state}"
+
+
+def save_error_screenshot(driver, stage: str, context: str, output_dir="result_output/errors", *, once=False):
+    """Сохраняет снимок вкладки при ошибке или повторно использует имеющийся."""
     if driver is None:
         return None
 
@@ -80,6 +92,11 @@ def save_error_screenshot(driver, stage: str, context: str, output_dir="result_o
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     screenshot_path = Path(output_dir) / f"{timestamp}_{stage}_{safe_context}.png"
     try:
+        if once:
+            existing = next((path for path in screenshot_path.parent.glob(f"*_{stage}_{safe_context}.png")
+                             if path.is_file()), None)
+            if existing is not None:
+                return str(existing)
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
         if driver.save_screenshot(str(screenshot_path)):
             logger.info("Снимок браузера при ошибке: %s", screenshot_path)

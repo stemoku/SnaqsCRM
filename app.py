@@ -228,23 +228,26 @@ def recheck_bars(job_id: int, body: RecheckRequest):
         return {"id": recheck_id, "status": "queued"}
 
 
-def latest_error_screenshot(job_id: int):
-    """Находит последний PNG в папке ошибок задачи."""
+def job_error_screenshots(job_id: int, kind: str, status: str):
+    """Находит PNG задачи с ошибкой или завершённого сбора карточек."""
+    if status != "failed" and (kind, status) != ("info", "succeeded"):
+        return []
     directory = JOB_DATA.resolve() / str(job_id) / "result_output" / "errors"
     if directory.resolve() != directory:
-        return None
+        return []
     screenshots = (path for path in directory.glob("*.png") if not path.is_symlink() and path.is_file())
-    return max(screenshots, default=None)
+    return sorted(screenshots, reverse=True)
 
 
 @app.get("/api/parser/jobs/{job_id}/error-screenshot", response_class=FileResponse)
-def download_error_screenshot(job_id: int):
-    """Скачивает последний снимок браузера из задачи с ошибкой."""
+def download_error_screenshot(job_id: int, filename: str | None = None):
+    """Скачивает выбранный или последний снимок браузера из задачи."""
     with engine.connect() as db:
-        status = db.scalar(select(jobs.c.status).where(jobs.c.id == job_id))
-    if status is None:
+        job = db.execute(select(jobs.c.kind, jobs.c.status).where(jobs.c.id == job_id)).first()
+    if job is None:
         raise HTTPException(404, "Задача не найдена")
-    screenshot = latest_error_screenshot(job_id) if status == "failed" else None
+    screenshot = next((path for path in job_error_screenshots(job_id, job.kind, job.status)
+                       if filename is None or path.name == filename), None)
     if screenshot is None:
         raise HTTPException(404, "Скриншот ошибки отсутствует")
     return FileResponse(screenshot, media_type="image/png", filename=screenshot.name)
@@ -289,9 +292,9 @@ def parser_log(job_id: int, download: bool = False):
                                  checks.c.job_id == job_id, checks.c.result.in_(("candidate", "unknown")))
             findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
-    has_error_screenshot = job["status"] == "failed" and latest_error_screenshot(job_id) is not None
+    screenshots = job_error_screenshots(job_id, job["kind"], job["status"])
     return {"job": dict(job), "text": content, "truncated": size > 65536,
-            "has_error_screenshot": has_error_screenshot, **report}
+            "has_error_screenshot": bool(screenshots), "error_screenshots": [path.name for path in screenshots], **report}
 
 
 @app.get("/api/parser/jobs")

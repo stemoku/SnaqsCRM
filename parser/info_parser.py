@@ -9,6 +9,7 @@ from time import monotonic, sleep
 from utils.progress import logger, reason
 
 from bs4 import BeautifulSoup
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
@@ -16,7 +17,8 @@ from selenium.webdriver.support import expected_conditions as EC
 from soup_parser import SoupContentParser
 from utils import json_pattern
 from utils.constants import get_parsed_stations
-from utils.browser import create_chrome_driver, open_browser_page, save_error_screenshot
+from utils.browser import (CHROMIUM_ERROR_CODE, create_chrome_driver, describe_browser_page, open_browser_page,
+                           save_error_screenshot)
 from utils.checkpoints import links_by_station, progress_path, read_links, read_unprocessed, resume_position, write_json
 from utils.constants import type_org_mapping
 
@@ -37,7 +39,8 @@ class Parser:
         self.retry_delay = retry_delay
         self.page_timeout = page_timeout
 
-    def parse_data(self, hrefs, output_name, station=None, *, save_to_catalog=False, retry_unprocessed=False):
+    def parse_data(self, hrefs, output_name, station=None, *, station_progress=None,
+                   save_to_catalog=False, retry_unprocessed=False):
         if save_to_catalog:
             from catalog import upsert_rows, yandex_org_id
             from models import BarImport
@@ -47,6 +50,10 @@ class Parser:
         duplicates = 0
         output_dir = Path('result_output')
         station_name = station or output_name
+        station_log = station_name
+        if station_progress is not None:
+            completed, total = station_progress
+            station_log = f"{station_name} | пройдено станций {completed}/{total}"
         failure_path = output_dir / 'unprocessed.json'
         unprocessed = read_unprocessed(failure_path)
         json_path = output_dir / (output_name + '.json')
@@ -113,12 +120,13 @@ class Parser:
 
         started = monotonic()
         if 0 < start_at < len(hrefs):
-            logger.info("%s | продолжаю с карточки %d/%d", station_name, start_at + 1, len(hrefs))
+            logger.info("%s | продолжаю с карточки %d/%d", station_log, start_at + 1, len(hrefs))
         for position, organization_url in enumerate(hrefs[start_at:], start_at + 1):
+            card_log = f"{station_log} | карточка {position}/{len(hrefs)}"
             if already_saved(organization_url):
                 update_unprocessed(organization_url)
                 save_position(position, organization_url)
-                logger.info("%s | карточка %d/%d уже сохранена", station_name, position, len(hrefs))
+                logger.info("%s уже сохранена", card_log)
                 continue
             last_error = None
             succeeded = False
@@ -126,16 +134,21 @@ class Parser:
             for attempt in range(1, self.max_retries + 1):
                 attempts_made = attempt
                 child_handle = None
-                logger.info("%s | карточка %d/%d | попытка %d/%d | открываю %s", station_name, position, len(hrefs), attempt, self.max_retries, organization_url)
+                logger.info("%s | попытка %d/%d | открываю %s", card_log, attempt, self.max_retries, organization_url)
+                stage = "открытие вкладки"
                 try:
                     self.driver.switch_to.window(parent_handle)
                     self.driver.execute_script("window.open('about:blank', 'org_tab');")
                     child_handle = next(handle for handle in self.driver.window_handles if handle != parent_handle)
                     self.driver.switch_to.window(child_handle)
+                    stage = "загрузка страницы"
                     open_browser_page(self.driver, organization_url)
+                    stage = "ожидание заголовка карточки"
                     WebDriverWait(self.driver, self.page_timeout).until(
-                        EC.presence_of_element_located((By.CSS_SELECTOR, 'h1.orgpage-header-view__header'))
+                        EC.presence_of_element_located((By.CSS_SELECTOR, 'h1.orgpage-header-view__header')),
+                        message=f"За {self.page_timeout:g} с не появился h1.orgpage-header-view__header",
                     )
+                    stage = "чтение карточки"
                     soup = BeautifulSoup(self.driver.page_source, "lxml")
                     ypage = self.driver.current_url
                     data = json_pattern.read_card(self.soup_parser, soup, len(outputs) + 1, ypage)
@@ -152,11 +165,22 @@ class Parser:
                                 raise ValueError("Не удалось прочитать название заведения")
                             card = BarImport.model_validate(data).model_dump(by_alias=True, exclude_none=True)
                 except Exception as exc:
-                    last_error = reason(exc)
-                    logger.warning("%s | карточка %d/%d | попытка %d/%d: %s", station_name, position, len(hrefs), attempt, self.max_retries, last_error)
+                    failure = reason(exc)
+                    last_error = f"{stage}: {failure}"
+                    logger.warning("%s | попытка %d/%d: %s", card_log, attempt, self.max_retries, last_error)
+                    if attempt == self.max_retries and child_handle is not None:
+                        last_error += " | " + describe_browser_page(self.driver)
+                        if isinstance(exc, WebDriverException):
+                            error_type = type(exc).__name__
+                            code = CHROMIUM_ERROR_CODE.search(failure)
+                            if code:
+                                error_type += "_" + code[0]
+                            screenshot = save_error_screenshot(self.driver, "info_card", error_type, once=True)
+                            if screenshot:
+                                last_error += f" | скриншот: {screenshot}"
                     close_organization_tab(child_handle)
                     if attempt < self.max_retries:
-                        logger.info("Через %g с перезапускаю Chromium для повторной попытки", self.retry_delay * attempt)
+                        logger.info("%s | через %g с перезапускаю Chromium", card_log, self.retry_delay * attempt)
                         sleep(self.retry_delay * attempt)
                         try:
                             restart_driver()
@@ -169,8 +193,7 @@ class Parser:
                             duplicates += 1
                             succeeded = True
                             update_unprocessed(organization_url)
-                            logger.info("%s | карточка %d/%d уже загружена: %s",
-                                        station_name, position, len(hrefs), name)
+                            logger.info("%s уже загружена: %s", card_log, name)
                             break
                         try:
                             upsert_rows(json_path.name, station_name, [card], schema_ready=True)
@@ -185,10 +208,10 @@ class Parser:
                     succeeded = True
                     update_unprocessed(organization_url)
                     message = "загружена в каталог" if save_to_catalog else "прочитана"
-                    logger.info("%s | карточка %d/%d %s: %s", station_name, position, len(hrefs), message, name)
+                    logger.info("%s %s: %s", card_log, message, name)
                     break
             if not succeeded:
-                logger.error("%s | пропущена карточка %d/%d после %d попыток | %s | %s", station_name, position, len(hrefs), attempts_made, organization_url, last_error)
+                logger.error("%s | пропущена после %d попыток | %s | %s", card_log, attempts_made, organization_url, last_error)
                 update_unprocessed(organization_url, attempts_made, last_error)
 
             save_position(position, organization_url)
@@ -237,7 +260,8 @@ def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, pag
             page_timeout=page_timeout,
         )
         try:
-            parser.parse_data(hrefs, output_name, station=station, save_to_catalog=save_to_catalog,
+            parser.parse_data(hrefs, output_name, station=station, station_progress=(idx - 1, total_stations),
+                              save_to_catalog=save_to_catalog,
                               retry_unprocessed=retry_unprocessed)
         except Exception:
             save_error_screenshot(parser.driver, 'info', station)

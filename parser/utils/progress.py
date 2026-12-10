@@ -15,5 +15,6 @@ if not logger.handlers:
 
 def reason(error):
     """Возвращает тип ошибки Selenium и сообщение без стека драйвера."""
-    message = str(error).split("Stacktrace:", 1)[0].strip()
+    message = str(getattr(error, "msg", None) or error).split("Stacktrace:", 1)[0].strip()
+    message = message.removeprefix("Message:").strip()
     return f"{type(error).__name__}: {message}" if message else type(error).__name__
