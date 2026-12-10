@@ -323,16 +323,18 @@ def save_imported_bar(db, bar, values, identity, source, key, number):
     return bar["id"]
 
 
-def upsert_rows(source, metro, rows, *, schema_ready=False):
-    """Добавляет новые карточки и обновляет только непустые поля переданных баров."""
+def upsert_rows(source, metro, rows, *, schema_ready=False, update_existing=True):
+    """Добавляет новые карточки и при необходимости обновляет существующие."""
     with engine.begin() as db:
         if schema_ready:
             lock_catalog(db)
         else:
             prepare_schema(db)
-        save_source(db, source, metro, allow_metro_change=False)
+        if update_existing:
+            save_source(db, source, metro, allow_metro_change=False)
         seen = set()
         station_only_bars = set()
+        imported = 0
         for number, row in enumerate(rows, 1):
             key = str(row["ID"])
             if key in seen:
@@ -348,6 +350,13 @@ def upsert_rows(source, metro, rows, *, schema_ready=False):
                 bar = db.execute(select(bars).where(bars.c.identity == identity)).mappings().one_or_none()
                 if bar is None and linked is not None and not linked["identity"].startswith("yandex:"):
                     bar = linked
+            if not update_existing:
+                if bar is not None:
+                    continue
+                if linked is not None:
+                    raise ValueError(f"Строка {number}: ID {key} уже связан с другой карточкой")
+                if not imported:
+                    save_source(db, source, metro, allow_metro_change=False)
             if bar is not None and (bar["id"] in station_only_bars or is_new_station(db, bar["id"], metro)):
                 bar_id = bar["id"]
                 station_only_bars.add(bar_id)
@@ -357,7 +366,8 @@ def upsert_rows(source, metro, rows, *, schema_ready=False):
                 db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
             elif linked["id"] != bar_id:
                 db.execute(update(entries).where(*link).values(bar_id=bar_id))
-        return len(seen)
+            imported += 1
+        return imported
 
 
 if __name__ == "__main__":

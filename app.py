@@ -407,11 +407,12 @@ def list_bars(q: str = "", metro: str = "", category: str = "", status: str = ""
 
 @app.post("/api/bars/import")
 def import_bars(body: Annotated[list[BarImport], Body(min_length=1)],
-                source: Annotated[ImportText, Query()], metro: Annotated[ImportText, Query()]):
-    """Добавляет новые бары и обновляет переданные поля существующих карточек."""
+                source: Annotated[ImportText, Query()], metro: Annotated[ImportText, Query()],
+                update_existing: bool = True):
+    """Добавляет новые бары и при необходимости обновляет существующие карточки."""
     rows = (bar.model_dump(by_alias=True, exclude_unset=True, exclude_none=True) for bar in body)
     try:
-        count = upsert_rows(source, metro, rows)
+        count = upsert_rows(source, metro, rows, update_existing=update_existing)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"imported": count}
