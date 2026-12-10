@@ -91,6 +91,7 @@ def save_error_screenshot(driver, stage: str, context: str, output_dir="result_o
     safe_context = re.sub(r"[^\w.-]+", "_", context, flags=re.UNICODE).strip("_.") or "unknown"
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     screenshot_path = Path(output_dir) / f"{timestamp}_{stage}_{safe_context}.png"
+    temporary = screenshot_path.with_suffix(".png.tmp")
     try:
         if once:
             existing = next((path for path in screenshot_path.parent.glob(f"*_{stage}_{safe_context}.png")
@@ -98,7 +99,13 @@ def save_error_screenshot(driver, stage: str, context: str, output_dir="result_o
             if existing is not None:
                 return str(existing)
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        if driver.save_screenshot(str(screenshot_path)):
+        png = driver.get_screenshot_as_png()
+        if png:
+            try:
+                temporary.write_bytes(png)
+                temporary.replace(screenshot_path)
+            finally:
+                temporary.unlink(missing_ok=True)
             logger.info("Снимок браузера при ошибке: %s", screenshot_path)
             return str(screenshot_path)
         logger.warning("Браузер не сохранил снимок: %s", screenshot_path)

@@ -77,8 +77,7 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     }
   }
 
-  const canDownloadScreenshot=log && log.has_error_screenshot &&
-    (log.job.status==="failed" || (log.job.kind==="info" && log.job.status==="succeeded"));
+  const canDownloadScreenshot=log?.has_error_screenshot;
   const screenshots=log?.error_screenshots ?? [];
   const screenshotUrl=endpoint+"/"+id+"/error-screenshot";
   return <section><button onClick={back}>К списку задач</button>

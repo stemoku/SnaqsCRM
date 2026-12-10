@@ -1,3 +1,4 @@
+import base64
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -35,10 +36,16 @@ class CatalogAuthorizationTest(unittest.TestCase):
                 stack.enter_context(patch.object(app.router, "routes", list(app.routes)))
                 app.mount("/", StaticFiles(directory=dist, html=True))
             client = stack.enter_context(TestClient(app, follow_redirects=False))
+            stack.enter_context(patch.object(service, "JOB_DATA", root / "jobs"))
+            with db.begin() as connection:
+                connection.execute(service.jobs.insert().values(id=1, kind="info", status="running"))
+            catalog.upsert_rows("test", "Таганская", [{"ID": 1, "name": "Тестовый бар"}], schema_ready=True)
 
-            routes = [(method, route.path.replace("{bar_id}", "1"))
+            routes = [(method, route.path.replace("{bar_id}", "1").replace("{job_id}", "1"))
                       for route in app.routes for method in sorted(getattr(route, "methods", ())) if route.path != "/login"]
             routes.extend([("GET", "/"), ("GET", "/sw.js"), ("HEAD", "/sw.js")])
+            log_url = "/api/parser/jobs/1/log"
+            screenshot_url = "/api/parser/jobs/1/error-screenshot"
             temp = "Temporary-Test!Password"
             personal = "Personal!@"
             replacement = "Replacement-Test!Password"
@@ -98,7 +105,25 @@ class CatalogAuthorizationTest(unittest.TestCase):
             self.assertEqual(sign_in(personal).json()["location"], "/")
             for method, path in routes:
                 if method in ("GET", "HEAD") and path != "/account/password":
-                    self.assertEqual(client.request(method, path).status_code, 200, path)
+                    self.assertEqual(client.request(method, path).status_code, 404 if path == screenshot_url else 200, path)
+
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            errors = service.JOB_DATA / "1" / "result_output" / "errors"
+            errors.mkdir(parents=True)
+            temporary = errors / "error.png.tmp"
+            temporary.write_bytes(png)
+            self.assertFalse(client.get(log_url).json()["has_error_screenshot"])
+            self.assertEqual(client.get(screenshot_url).status_code, 404)
+            temporary.replace(errors / "error.png")
+            log = client.get(log_url).json()
+            self.assertEqual(log["job"]["status"], "running")
+            self.assertTrue(log["has_error_screenshot"])
+            self.assertEqual(log["error_screenshots"], ["error.png"])
+            response = client.get(screenshot_url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.content, png)
+            self.assertEqual(response.headers["content-disposition"], 'attachment; filename="error.png"')
+
             for method in ("GET", "POST"):
                 self.assertEqual(client.request(method, "/account/password").status_code, 403)
             bar = client.get("/api/bars").json()["items"][0]

@@ -228,10 +228,8 @@ def recheck_bars(job_id: int, body: RecheckRequest):
         return {"id": recheck_id, "status": "queued"}
 
 
-def job_error_screenshots(job_id: int, kind: str, status: str):
-    """Находит PNG задачи с ошибкой или завершённого сбора карточек."""
-    if status != "failed" and (kind, status) != ("info", "succeeded"):
-        return []
+def job_error_screenshots(job_id: int):
+    """Находит уже сохранённые PNG задачи."""
     directory = JOB_DATA.resolve() / str(job_id) / "result_output" / "errors"
     if directory.resolve() != directory:
         return []
@@ -243,10 +241,10 @@ def job_error_screenshots(job_id: int, kind: str, status: str):
 def download_error_screenshot(job_id: int, filename: str | None = None):
     """Скачивает выбранный или последний снимок браузера из задачи."""
     with engine.connect() as db:
-        job = db.execute(select(jobs.c.kind, jobs.c.status).where(jobs.c.id == job_id)).first()
-    if job is None:
+        exists = db.scalar(select(jobs.c.id).where(jobs.c.id == job_id))
+    if exists is None:
         raise HTTPException(404, "Задача не найдена")
-    screenshot = next((path for path in job_error_screenshots(job_id, job.kind, job.status)
+    screenshot = next((path for path in job_error_screenshots(job_id)
                        if filename is None or path.name == filename), None)
     if screenshot is None:
         raise HTTPException(404, "Скриншот ошибки отсутствует")
@@ -292,7 +290,7 @@ def parser_log(job_id: int, download: bool = False):
                                  checks.c.job_id == job_id, checks.c.result.in_(("candidate", "unknown")))
             findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
-    screenshots = job_error_screenshots(job_id, job["kind"], job["status"])
+    screenshots = job_error_screenshots(job_id)
     return {"job": dict(job), "text": content, "truncated": size > 65536,
             "has_error_screenshot": bool(screenshots), "error_screenshots": [path.name for path in screenshots], **report}
 
