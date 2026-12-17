@@ -1,0 +1,32 @@
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: parser/Dockerfile
+    init: true
+    restart: unless-stopped
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
+      DATABASE_URL_FILE: /run/secrets/worker_database_url
+      SNAQS_WORKER_NAME: ${SNAQS_WORKER_NAME:?set the worker display name}
+      SNAQS_SHARED_STORAGE_ID: ${SNAQS_SHARED_STORAGE_ID:?set the shared storage marker}
+      INFO_REQUEST_INTERVAL: ${INFO_REQUEST_INTERVAL:-3}
+    volumes:
+      - type: bind
+        source: ${SNAQS_SHARED_DATA:?mount the shared storage on the worker host}
+        target: /data
+        bind:
+          create_host_path: false
+    secrets:
+      - worker_database_url
+
+secrets:
+  worker_database_url:
+    file: ${SNAQS_WORKER_DATABASE_URL_FILE:?set the path to the private database URL file}

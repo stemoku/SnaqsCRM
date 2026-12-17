@@ -1,0 +1,29 @@
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set the existing PostgreSQL password}
+    ports:
+      - "${SNAQS_DB_VPN_IP:?set the PostgreSQL host VPN address}:5432:5432"
+  app:
+    user: "10001:10001"
+    environment:
+      SNAQS_SHARED_STORAGE_ID: ${SNAQS_SHARED_STORAGE_ID:?set the shared storage marker}
+    volumes:
+      - type: bind
+        source: ${SNAQS_SHARED_DATA:?mount the shared storage on the host}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+      SNAQS_SHARED_STORAGE_ID: ${SNAQS_SHARED_STORAGE_ID:?set the shared storage marker}
+      SNAQS_WORKER_NAME: ${SNAQS_WORKER_NAME:-}
+    volumes:
+      - type: bind
+        source: ${SNAQS_SHARED_DATA:?mount the shared storage on the host}
+        target: /data
+        bind:
+          create_host_path: false

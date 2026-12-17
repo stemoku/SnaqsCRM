@@ -9,7 +9,7 @@ const endpoint = "/api/parser/schedules";
 const weekdays = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const outcomes = {
   started:"запуск принят",
-  busy:"пропущено, другая задача активна",
+  busy:"пропущено, нет свободного воркера или задача уже выполняется",
   no_links:"пропущено, нет завершённого сбора ссылок",
 };
 
@@ -108,7 +108,7 @@ export function ParserSchedules({request,titles}:{request:Request,titles:Record<
 
   return <details className="schedule-panel">
     <summary>Расписание запуска</summary>
-    <p>Если в назначенное время другая задача ещё активна, запуск пропускается.</p>
+    <p>В назначенное время для запуска нужны свободный воркер и отсутствие такой же активной задачи.</p>
     {failed ? <p role="alert">Не удалось загрузить расписание. <button onClick={()=>setRetry(n=>n+1)}>Повторить</button></p>
       : records ? <div className="schedule-grid">{records.map(record=>
         <ScheduleForm key={record.kind} initial={record} title={titles[record.kind]} request={request}/>)}</div>

@@ -3,7 +3,7 @@ import {ParserSchedules} from "./ParserSchedules";
 import {VerificationResults, type VerificationFinding} from "./VerificationResults";
 import type {Bar} from "./main";
 
-type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,recheck_of:number|null,created_at:string,error:string|null};
+type Job = {id:number,kind:"info"|"link"|"verify",status:string,link_job_id:number|null,recheck_of:number|null,created_at:string,error:string|null,worker_name:string|null};
 const states:Record<string,string> = {
   queued:"Запускается", running:"Выполняется", cancelling:"Останавливается",
   succeeded:"Завершена", failed:"Ошибка", cancelled:"Прервана"
@@ -90,7 +90,7 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
           Повторить проблемные ссылки ({log.failed_links})
         </button>}
     </div>
-    {log && <p role="status">{log.job.recheck_of===null?titles[log.job.kind]:"Перепроверка баров"} · {states[log.job.status]}</p>}
+    {log && <p role="status">{log.job.recheck_of===null?titles[log.job.kind]:"Перепроверка баров"} · {states[log.job.status]}{log.job.worker_name && " · "+log.job.worker_name}</p>}
     {actionError && <p role="alert">{actionError}</p>}
     {log?.failed_links_error && <p role="alert">{log.failed_links_error}</p>}
     {log?.job.recheck_of!=null && <button onClick={()=>open(log.job.recheck_of!)}>Исходная задача № {log.job.recheck_of}</button>}
@@ -153,9 +153,10 @@ export function ParserJobs({request,openBar,catalogRevision}:{request:RequestFn,
     setBusy(true);setError("");
     try {
       const res=await request(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-      if(res.status===409 && path===endpoint){
-        setError("Запуск отклонён: в этот момент уже была активная задача.");
-      }else if(!res.ok) throw new Error();
+      if(!res.ok){
+        const payload=await res.json().catch(()=>null);
+        setError(typeof payload?.detail==="string"?payload.detail:"Не удалось выполнить действие. Проверьте состояние задачи.");
+      }
     } catch {
       setError("Не удалось выполнить действие. Проверьте состояние задачи.");
     } finally {
@@ -165,8 +166,7 @@ export function ParserJobs({request,openBar,catalogRevision}:{request:RequestFn,
   if(opened!==null) return <JobLog key={opened} id={opened} request={request} back={()=>setOpened(null)}
     open={setOpened} openBar={openBar} catalogRevision={catalogRevision}/>;
   const sources=jobs?.filter(j=>j.kind==="link" && j.status==="succeeded") || [];
-  const active = jobs?.find(job=>activeStatuses.has(job.status));
-  const canLaunch = jobs!==null && !busy && !checking && !offline && !active
+  const canLaunch = jobs!==null && !busy && !checking && !offline
     && (kind !== "info" || sources.some(job=>String(job.id)===source));
   return <section>
     <form className="selection job-actions" onSubmit={event=>{
@@ -186,7 +186,6 @@ export function ParserJobs({request,openBar,catalogRevision}:{request:RequestFn,
       </label>}
       <button type="submit" disabled={!canLaunch}>Запустить</button>
     </form>
-    {active && <p role="status">Запуск доступен после завершения задачи № {active.id}.</p>}
     {error && <p role="alert">{error}</p>}
     {offline && <p role="status">Не удалось обновить статусы. Повторяем запрос…</p>}
     <ParserSchedules request={request} titles={titles}/>
@@ -195,7 +194,7 @@ export function ParserJobs({request,openBar,catalogRevision}:{request:RequestFn,
     </tr></thead><tbody>{jobs.map(job=><tr key={job.id}>
       <td><button className="name" aria-label={`Открыть задачу № ${job.id}`} onClick={()=>setOpened(job.id)}>№ {job.id}</button></td><td>{job.kind==="info"?"Сбор карточек по задаче № "+job.link_job_id:job.recheck_of!==null?"Перепроверка по задаче № "+job.recheck_of:titles[job.kind]}</td>
       <td>{new Date(job.created_at).toLocaleString("ru-RU")}</td>
-      <td>{states[job.status] || job.status}{job.error && <small>{job.error}</small>}</td>
+      <td>{states[job.status] || job.status}{job.worker_name && <small>{job.worker_name}</small>}{job.error && <small>{job.error}</small>}</td>
       <td><CancelJobButton job={job} busy={busy} cancel={()=>void submit(endpoint+"/"+job.id+"/cancel")}/></td>
     </tr>)}</tbody></table></div> : <p>{jobs?"Задач пока нет.":"Загрузка задач…"}</p>}
   </section>;

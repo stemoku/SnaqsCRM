@@ -257,14 +257,14 @@ class Parser:
 
 
 def main(type_org='bar', output_format='json', max_retries=3, retry_delay=2, page_timeout=30, *,
-         save_to_catalog=False, retry_unprocessed=False, request_interval=DEFAULT_REQUEST_INTERVAL):
+         save_to_catalog=False, retry_unprocessed=False, request_interval=DEFAULT_REQUEST_INTERVAL, schema_ready=False):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
     links_dir = Path('links') / type_org
     if not retry_unprocessed and not links_dir.is_dir():
         logger.warning("Каталог ссылок отсутствует: %s", links_dir)
         return
-    if save_to_catalog:
+    if save_to_catalog and not schema_ready:
         from catalog import engine, prepare_schema
 
         with engine.begin() as db:
@@ -314,8 +314,9 @@ if __name__ == "__main__":
     cli.add_argument("--request-interval", type=float, default=os.getenv("INFO_REQUEST_INTERVAL", str(DEFAULT_REQUEST_INTERVAL)),
                      help="Minimum interval between opening card pages, in seconds")
     cli.add_argument("--save-to-catalog", action="store_true", help="Save each parsed organization to the catalog")
+    cli.add_argument("--schema-ready", action="store_true", help="Use the schema prepared by the application")
     cli.add_argument("--retry-unprocessed", action="store_true", help="Retry pending links from unprocessed.json")
     args = cli.parse_args()
     main(args.type_org, args.format, args.retries, args.retry_delay, args.page_timeout,
          save_to_catalog=args.save_to_catalog, retry_unprocessed=args.retry_unprocessed,
-         request_interval=args.request_interval)
+         request_interval=args.request_interval, schema_ready=args.schema_ready)

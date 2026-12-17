@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, active_job_id, check_reviews, checks,
-                         info_retries, job_records, jobs, lock_job_start, recheck_targets, schedules, successful_link_jobs)
+from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, check_reviews, checks, info_retries,
+                         job_records, job_start_block, jobs, lock_job_start, recheck_targets, require_shared_storage,
+                         schedules, successful_link_jobs)
 from parser.utils.checkpoints import read_unprocessed
 from io import BytesIO
 import json
@@ -27,6 +28,7 @@ JOB_DATA = Path("/data/jobs")
 @asynccontextmanager
 async def lifespan(app):
     """При запуске подготавливает схему базы."""
+    require_shared_storage(JOB_DATA.parent)
     with engine.begin() as db:
         prepare_schema(db)
     yield
@@ -94,20 +96,24 @@ def password_change(request: Request, body: dict):
     return Response(status_code=204)
 
 
-@app.post("/api/parser/jobs", status_code=202, responses={409: {"description": "Уже есть активная задача"}})
+def require_worker_slot(db, kind, link_job_id=None):
+    blocked = job_start_block(db, kind, link_job_id)
+    if blocked:
+        raise HTTPException(409, blocked)
+
+
+@app.post("/api/parser/jobs", status_code=202, responses={409: {"description": "Нет свободного воркера или задача уже запущена"}})
 def enqueue_parser(body: ParserRequest):
-    """Создаёт задачу для воркера, если нет активных задач."""
+    """Создаёт задачу, если есть свободный воркер."""
     with engine.begin() as db:
         lock_job_start(db)
-        active_id = active_job_id(db)
-        if active_id is not None:
-            raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
         if body.kind == "info":
             parent = db.scalar(successful_link_jobs().where(jobs.c.id == body.link_job_id))
             if parent is None:
                 raise HTTPException(422, "Выберите завершённый сбор ссылок")
         elif body.link_job_id is not None:
             raise HTTPException(422, "Для сбора ссылок исходная задача не требуется")
+        require_worker_slot(db, body.kind, body.link_job_id)
         job_id = db.execute(jobs.insert().values(kind=body.kind, link_job_id=body.link_job_id)).inserted_primary_key[0]
         return {"id": job_id, "status": "queued"}
 
@@ -139,15 +145,22 @@ def resume_parser(job_id: int):
 
 
 def restart_existing_job(db, job_id):
-    active_id = active_job_id(db)
-    if active_id is not None:
-        raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
+    job = db.execute(select(jobs.c.kind, jobs.c.link_job_id).where(jobs.c.id == job_id)).one()
+    require_worker_slot(db, job.kind, job.link_job_id)
     db.execute(jobs.update().where(jobs.c.id == job_id).values(status="queued", error=None))
     return {"id": job_id, "status": "queued"}
 
 
+def job_path(job_id, *parts):
+    """Разрешает читать файлы из фактического каталога конкретной задачи."""
+    path = JOB_DATA.resolve().joinpath(str(job_id), *parts)
+    if path.resolve() != path:
+        raise FileNotFoundError("Недопустимый путь к файлу задачи")
+    return path
+
+
 def info_failures(job_id):
-    return read_unprocessed(JOB_DATA / str(job_id) / "result_output" / "unprocessed.json")
+    return read_unprocessed(job_path(job_id, "result_output", "unprocessed.json"))
 
 
 @app.post("/api/parser/jobs/{job_id}/retry-unprocessed", status_code=202)
@@ -214,9 +227,7 @@ def recheck_bars(job_id: int, body: RecheckRequest):
     with engine.begin() as db:
         lock_job_start(db)
         require_finished_verification(db, job_id)
-        active_id = active_job_id(db)
-        if active_id is not None:
-            raise HTTPException(409, f"Задача №{active_id} ещё не завершена.")
+        require_worker_slot(db, "verify")
         selected = set(body.bar_ids)
         available = set(db.scalars(select(checks.c.bar_id).join(bars).where(
             checks.c.job_id == job_id, checks.c.bar_id.in_(selected), VISIBLE)))
@@ -230,8 +241,9 @@ def recheck_bars(job_id: int, body: RecheckRequest):
 
 def job_error_screenshots(job_id: int):
     """Находит уже сохранённые PNG задачи."""
-    directory = JOB_DATA.resolve() / str(job_id) / "result_output" / "errors"
-    if directory.resolve() != directory:
+    try:
+        directory = job_path(job_id, "result_output", "errors")
+    except FileNotFoundError:
         return []
     screenshots = (path for path in directory.glob("*.png") if not path.is_symlink() and path.is_file())
     return sorted(screenshots, reverse=True)
@@ -258,8 +270,8 @@ def parser_log(job_id: int, download: bool = False):
         job = db.execute(job_records().where(jobs.c.id == job_id)).mappings().first()
     if job is None:
         raise HTTPException(404, "Задача не найдена")
-    path = JOB_DATA / str(job_id) / "parser.log"
     try:
+        path = job_path(job_id, "parser.log")
         with path.open("rb") as stream:
             if download:
                 return FileResponse(path, media_type="text/plain", filename=f"parser-{job_id}.log")

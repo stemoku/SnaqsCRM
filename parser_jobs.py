@@ -1,11 +1,14 @@
 """Задачи парсинга для основного сервиса и воркера."""
 from calendar import monthrange
+from datetime import timedelta
+import os
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, func, select, text
 from catalog import bars, metadata, refresh_verified_bar
 
 ACTIVE_JOB_STATUSES = ("queued", "running", "cancelling")
 SCHEDULE_KINDS = ("link", "info", "verify")
+WORKER_TIMEOUT = timedelta(seconds=30)
 
 jobs = Table("parser_jobs", metadata,
              Column("id", Integer, primary_key=True),
@@ -14,6 +17,15 @@ jobs = Table("parser_jobs", metadata,
              Column("status", String, nullable=False, server_default="queued"),
              Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
              Column("error", String))
+
+workers = Table("parser_workers", metadata,
+                Column("id", String, primary_key=True),
+                Column("name", String(64), nullable=False),
+                Column("heartbeat", DateTime(timezone=True), nullable=False))
+
+claims = Table("parser_job_claims", metadata,
+               Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True),
+               Column("worker_id", ForeignKey("parser_workers.id"), nullable=False, unique=True))
 
 info_retries = Table("parser_info_retries", metadata,
                      Column("job_id", ForeignKey("parser_jobs.id"), primary_key=True))
@@ -56,8 +68,38 @@ def lock_job_start(db):
         db.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def active_job_id(db):
-    return db.scalar(select(jobs.c.id).where(jobs.c.status.in_(ACTIVE_JOB_STATUSES)).limit(1))
+def require_shared_storage(root):
+    """Проверяет маркер общей папки, если она задана для развёртывания."""
+    storage_id = os.getenv("SNAQS_SHARED_STORAGE_ID")
+    if not storage_id:
+        return
+    try:
+        marker = (root / ".snaqs-storage-id").read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise RuntimeError("Общая папка Snaqs недоступна или отсутствует её маркер") from exc
+    if marker != storage_id:
+        raise RuntimeError("Маркер общей папки Snaqs не совпадает с конфигурацией")
+
+
+def worker_cutoff(db):
+    return db.scalar(select(func.now())) - WORKER_TIMEOUT
+
+
+def job_start_block(db, kind, link_job_id=None):
+    """Проверяет наличие свободного воркера и совпадающего активного запуска."""
+    active = jobs.c.status.in_(ACTIVE_JOB_STATUSES)
+    same_job = jobs.c.kind == kind
+    if kind == "info":
+        same_job &= jobs.c.link_job_id == link_job_id
+    duplicate = db.scalar(select(jobs.c.id).where(active, same_job).limit(1))
+    if duplicate is not None:
+        return f"Задача №{duplicate} уже выполняется или запускается."
+    available = db.scalar(select(func.count()).select_from(workers).where(workers.c.heartbeat > worker_cutoff(db)))
+    if not available:
+        return "Нет подключённых воркеров."
+    occupied = db.scalar(select(func.count()).select_from(jobs).where(active))
+    if occupied >= available:
+        return "Все воркеры заняты."
 
 
 def successful_link_jobs():
@@ -67,8 +109,9 @@ def successful_link_jobs():
 def job_records():
     recheck_of = select(recheck_targets.c.source_job_id).where(recheck_targets.c.job_id == jobs.c.id).limit(1)
     retry_unprocessed = select(info_retries.c.job_id).where(info_retries.c.job_id == jobs.c.id).exists()
+    worker_name = select(workers.c.name).select_from(claims.join(workers)).where(claims.c.job_id == jobs.c.id)
     return select(jobs, recheck_of.scalar_subquery().label("recheck_of"),
-                  retry_unprocessed.label("retry_unprocessed"))
+                  retry_unprocessed.label("retry_unprocessed"), worker_name.scalar_subquery().label("worker_name"))
 
 
 def verification_bars(db, job_id):
@@ -98,7 +141,7 @@ def schedule_slot(now):
 
 
 def dispatch_due_schedules(db, now):
-    """Принимает не более одного запуска и записывает решение для каждой наступившей настройки."""
+    """Использует свободные места и записывает решение для каждой наступившей настройки."""
     lock_job_start(db)
     slot = schedule_slot(now)
     candidates = db.execute(select(schedules).where(
@@ -113,19 +156,16 @@ def dispatch_due_schedules(db, now):
     if not due:
         return
 
-    occupied = active_job_id(db) is not None
     for kind in SCHEDULE_KINDS:
         if kind not in due:
             continue
-        if occupied:
+        link_id = db.scalar(successful_link_jobs().order_by(jobs.c.id.desc()).limit(1)) if kind == "info" else None
+        if kind == "info" and link_id is None:
+            result = "no_links"
+        elif job_start_block(db, kind, link_id):
             result = "busy"
         else:
-            link_id = db.scalar(successful_link_jobs().order_by(jobs.c.id.desc()).limit(1)) if kind == "info" else None
-            if kind == "info" and link_id is None:
-                result = "no_links"
-            else:
-                db.execute(jobs.insert().values(kind=kind, link_job_id=link_id))
-                occupied = True
-                result = "started"
+            db.execute(jobs.insert().values(kind=kind, link_job_id=link_id))
+            result = "started"
         db.execute(schedules.update().where(schedules.c.kind == kind)
                    .values(last_slot=slot, last_result=result))
