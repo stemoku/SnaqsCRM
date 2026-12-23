@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 from parser_jobs import (ACTIVE_JOB_STATUSES, SCHEDULE_KINDS, check_reviews, checks, info_retries,
-                         job_records, job_start_block, jobs, lock_job_start, recheck_targets, require_shared_storage,
+                         job_records, job_start_block, jobs, lock_job_start, recheck_targets,
                          schedules, successful_link_jobs)
-from parser.utils.checkpoints import read_unprocessed
+from parser_storage import failure_count, log_query, log_tail, logs, screenshot_names, screenshots
 from io import BytesIO
 import json
 
@@ -15,20 +16,18 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, update
 
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
 from catalog import MAX_RATING_COUNT, STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
 from models import BarImport, CheckDecision, ImportText, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
-JOB_DATA = Path("/data/jobs")
 
 
 @asynccontextmanager
 async def lifespan(app):
     """При запуске подготавливает схему базы."""
-    require_shared_storage(JOB_DATA.parent)
     with engine.begin() as db:
         prepare_schema(db)
     yield
@@ -151,18 +150,6 @@ def restart_existing_job(db, job_id):
     return {"id": job_id, "status": "queued"}
 
 
-def job_path(job_id, *parts):
-    """Разрешает читать файлы из фактического каталога конкретной задачи."""
-    path = JOB_DATA.resolve().joinpath(str(job_id), *parts)
-    if path.resolve() != path:
-        raise FileNotFoundError("Недопустимый путь к файлу задачи")
-    return path
-
-
-def info_failures(job_id):
-    return read_unprocessed(job_path(job_id, "result_output", "unprocessed.json"))
-
-
 @app.post("/api/parser/jobs/{job_id}/retry-unprocessed", status_code=202)
 def retry_unprocessed_info(job_id: int):
     """Запускает повторный сбор только для проблемных ссылок завершённой задачи info."""
@@ -173,11 +160,7 @@ def retry_unprocessed_info(job_id: int):
             raise HTTPException(404, "Задача сбора карточек не найдена")
         if state != "succeeded":
             raise HTTPException(409, "Дождитесь завершения сбора карточек")
-        try:
-            failures = info_failures(job_id)
-        except (OSError, ValueError) as exc:
-            raise HTTPException(409, "Не удалось прочитать список проблемных ссылок") from exc
-        if not failures:
+        if not failure_count(db, job_id):
             raise HTTPException(409, "В задаче нет проблемных ссылок для повторного сбора")
         response = restart_existing_job(db, job_id)
         if db.scalar(select(info_retries.c.job_id).where(info_retries.c.job_id == job_id)) is None:
@@ -239,28 +222,28 @@ def recheck_bars(job_id: int, body: RecheckRequest):
         return {"id": recheck_id, "status": "queued"}
 
 
-def job_error_screenshots(job_id: int):
-    """Находит уже сохранённые PNG задачи."""
-    try:
-        directory = job_path(job_id, "result_output", "errors")
-    except FileNotFoundError:
-        return []
-    screenshots = (path for path in directory.glob("*.png") if not path.is_symlink() and path.is_file())
-    return sorted(screenshots, reverse=True)
-
-
-@app.get("/api/parser/jobs/{job_id}/error-screenshot", response_class=FileResponse)
+@app.get("/api/parser/jobs/{job_id}/error-screenshot", response_class=Response)
 def download_error_screenshot(job_id: int, filename: str | None = None):
     """Скачивает выбранный или последний снимок браузера из задачи."""
     with engine.connect() as db:
         exists = db.scalar(select(jobs.c.id).where(jobs.c.id == job_id))
-    if exists is None:
-        raise HTTPException(404, "Задача не найдена")
-    screenshot = next((path for path in job_error_screenshots(job_id)
-                       if filename is None or path.name == filename), None)
+        if exists is None:
+            raise HTTPException(404, "Задача не найдена")
+        query = select(screenshots.c.filename, screenshots.c.content).where(screenshots.c.job_id == job_id)
+        if filename is not None:
+            query = query.where(screenshots.c.filename == filename)
+        screenshot = db.execute(query.order_by(screenshots.c.filename.desc()).limit(1)).first()
     if screenshot is None:
         raise HTTPException(404, "Скриншот ошибки отсутствует")
-    return FileResponse(screenshot, media_type="image/png", filename=screenshot.name)
+    encoded = quote(screenshot.filename, safe="")
+    name = (f'filename="{encoded}"' if encoded == screenshot.filename else f"filename*=UTF-8''{encoded}")
+    return Response(screenshot.content, media_type="image/png", headers={"Content-Disposition": f"attachment; {name}"})
+
+
+def stream_job_log(job_id):
+    with engine.connect() as db:
+        with db.execute(log_query(job_id).order_by(logs.c.id).execution_options(yield_per=16)) as result:
+            yield from result.scalars()
 
 
 @app.get("/api/parser/jobs/{job_id}/log")
@@ -268,28 +251,19 @@ def parser_log(job_id: int, download: bool = False):
     """Возвращает последние 64 КиБ журнала или полный файл задачи."""
     with engine.connect() as db:
         job = db.execute(job_records().where(jobs.c.id == job_id)).mappings().first()
-    if job is None:
-        raise HTTPException(404, "Задача не найдена")
-    try:
-        path = job_path(job_id, "parser.log")
-        with path.open("rb") as stream:
-            if download:
-                return FileResponse(path, media_type="text/plain", filename=f"parser-{job_id}.log")
-            size = stream.seek(0, 2)
-            stream.seek(max(0, size - 65536))
-            content = stream.read(65536).decode("utf-8", errors="replace")
-    except FileNotFoundError:
+        if job is None:
+            raise HTTPException(404, "Задача не найдена")
         if download:
-            raise HTTPException(404, "Журнал отсутствует")
-        content, size = "", 0
-    report = {}
-    if job["kind"] == "info" and job["status"] == "succeeded":
-        try:
-            report["failed_links"] = len(info_failures(job_id))
-        except (OSError, ValueError):
-            report["failed_links_error"] = "Не удалось прочитать список проблемных ссылок"
-    if job["kind"] == "verify":
-        with engine.connect() as db:
+            if not db.scalar(select(log_query(job_id).exists())):
+                raise HTTPException(404, "Журнал отсутствует")
+            return StreamingResponse(stream_job_log(job_id), media_type="text/plain",
+                                     headers={"Content-Disposition": f'attachment; filename="parser-{job_id}.log"'})
+        content, truncated = log_tail(db, job_id)
+        filenames = screenshot_names(db, job_id)
+        report = {}
+        if job["kind"] == "info" and job["status"] == "succeeded":
+            report["failed_links"] = failure_count(db, job_id)
+        if job["kind"] == "verify":
             counts = dict(db.execute(select(checks.c.result, func.count()).where(
                 checks.c.job_id == job_id).group_by(checks.c.result)).all())
             newer_check = checks.alias("newer_check")
@@ -302,9 +276,8 @@ def parser_log(job_id: int, download: bool = False):
                                  checks.c.job_id == job_id, checks.c.result.in_(("candidate", "unknown")))
             findings = db.execute(results.order_by(checks.c.result, bars.c.name)).mappings().all()
             report = {"counts": counts, "findings": findings}
-    screenshots = job_error_screenshots(job_id)
-    return {"job": dict(job), "text": content, "truncated": size > 65536,
-            "has_error_screenshot": bool(screenshots), "error_screenshots": [path.name for path in screenshots], **report}
+    return {"job": dict(job), "text": content, "truncated": truncated,
+            "has_error_screenshot": bool(filenames), "error_screenshots": filenames, **report}
 
 
 @app.get("/api/parser/jobs")

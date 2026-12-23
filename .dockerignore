@@ -1,1 +1,2 @@
-scripts/
+scripts/*
+!scripts/migrate_parser_storage.py

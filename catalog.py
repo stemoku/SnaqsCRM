@@ -332,44 +332,49 @@ def upsert_rows(source, metro, rows, *, schema_ready=False, update_existing=True
             lock_catalog(db)
         else:
             prepare_schema(db)
-        if update_existing:
-            save_source(db, source, metro, allow_metro_change=False)
-        seen = set()
-        station_only_bars = set()
-        imported = 0
-        for number, row in enumerate(rows, 1):
-            key = str(row["ID"])
-            if key in seen:
-                raise ValueError(f"Строка {number}: повторяется ID {key}")
-            seen.add(key)
-            values = nonempty_bar_fields(row)
-            identity = venue_identity(values.get("name"), values.get("address"), values.get("ypage"), source, key)
-            link = (entries.c.source == source, entries.c.source_id == key)
-            linked = db.execute(select(bars).join(entries).where(*link)).mappings().one_or_none()
-            bar = linked
-            if linked is None or (identity.startswith("yandex:") and identity != linked["identity"]):
-                # Карточка Яндекс Карт имеет приоритет перед номером строки в выгрузке.
-                bar = db.execute(select(bars).where(bars.c.identity == identity)).mappings().one_or_none()
-                if bar is None and linked is not None and not linked["identity"].startswith("yandex:"):
-                    bar = linked
-            if not update_existing:
-                if bar is not None:
-                    continue
-                if linked is not None:
-                    raise ValueError(f"Строка {number}: ID {key} уже связан с другой карточкой")
-                if not imported:
-                    save_source(db, source, metro, allow_metro_change=False)
-            if bar is not None and (bar["id"] in station_only_bars or is_new_station(db, bar["id"], metro)):
-                bar_id = bar["id"]
-                station_only_bars.add(bar_id)
-            else:
-                bar_id = save_imported_bar(db, bar, values, identity, source, key, number)
-            if linked is None:
-                db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
-            elif linked["id"] != bar_id:
-                db.execute(update(entries).where(*link).values(bar_id=bar_id))
-            imported += 1
-        return imported
+        return apply_import_rows(db, source, metro, rows, update_existing=update_existing)
+
+
+def apply_import_rows(db, source, metro, rows, *, update_existing=True):
+    """Записывает карточки в транзакции с уже захваченной блокировкой каталога."""
+    if update_existing:
+        save_source(db, source, metro, allow_metro_change=False)
+    seen = set()
+    station_only_bars = set()
+    imported = 0
+    for number, row in enumerate(rows, 1):
+        key = str(row["ID"])
+        if key in seen:
+            raise ValueError(f"Строка {number}: повторяется ID {key}")
+        seen.add(key)
+        values = nonempty_bar_fields(row)
+        identity = venue_identity(values.get("name"), values.get("address"), values.get("ypage"), source, key)
+        link = (entries.c.source == source, entries.c.source_id == key)
+        linked = db.execute(select(bars).join(entries).where(*link)).mappings().one_or_none()
+        bar = linked
+        if linked is None or (identity.startswith("yandex:") and identity != linked["identity"]):
+            # Карточка Яндекс Карт имеет приоритет перед номером строки в выгрузке.
+            bar = db.execute(select(bars).where(bars.c.identity == identity)).mappings().one_or_none()
+            if bar is None and linked is not None and not linked["identity"].startswith("yandex:"):
+                bar = linked
+        if not update_existing:
+            if bar is not None:
+                continue
+            if linked is not None:
+                raise ValueError(f"Строка {number}: ID {key} уже связан с другой карточкой")
+            if not imported:
+                save_source(db, source, metro, allow_metro_change=False)
+        if bar is not None and (bar["id"] in station_only_bars or is_new_station(db, bar["id"], metro)):
+            bar_id = bar["id"]
+            station_only_bars.add(bar_id)
+        else:
+            bar_id = save_imported_bar(db, bar, values, identity, source, key, number)
+        if linked is None:
+            db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar_id))
+        elif linked["id"] != bar_id:
+            db.execute(update(entries).where(*link).values(bar_id=bar_id))
+        imported += 1
+    return imported
 
 
 if __name__ == "__main__":

@@ -26,7 +26,6 @@ services:
     ports: ["127.0.0.1:8001:8000"]
     volumes:
       - ./scripts/dev:/app/dev:ro
-      - dev_jobs:/data:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login',timeout=3)"]
       interval: 3s
@@ -49,11 +48,9 @@ services:
       - ./scripts/dev/tasks.py:/app/parser/link_parser.py:ro
       - ./scripts/dev/tasks.py:/app/parser/info_parser.py:ro
       - ./scripts/dev/tasks.py:/app/parser/verify_bars.py:ro
-      - dev_jobs:/data
     depends_on:
       app:
         condition: service_healthy
 
 volumes:
   dev_db:
-  dev_jobs:

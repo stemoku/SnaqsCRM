@@ -1,6 +1,5 @@
 """Проверка и обновление существующих карточек по Яндекс Картам."""
 import re
-import sys
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -11,6 +10,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from catalog import engine
 from models import BarImport
 from parser_jobs import save_verification_result, verification_bars
+from parser_storage import JobStorage
 from soup_parser import SoupContentParser
 from utils.browser import close_chrome_driver, create_chrome_driver, is_limited_response, open_browser_page
 from utils.json_pattern import read_card
@@ -98,10 +98,10 @@ def read_verified_details(driver, parser, bar_id, url):
     return BarImport.model_validate(card).model_dump(by_alias=True, exclude_none=True)
 
 
-def main(job_id):
+def main(storage):
     """Сохраняет результат и изменения каждой карточки отдельно."""
     with engine.connect() as db:
-        venues = verification_bars(db, job_id)
+        venues = verification_bars(db, storage.job_id)
     driver = None
     parser = SoupContentParser()
     logger.info("Актуализация | заведений к проверке: %d", len(venues))
@@ -123,12 +123,12 @@ def main(job_id):
                     result, message = "unknown", f"Не удалось прочитать данные карточки: {reason(exc)}"[:400]
             else:
                 result, message = "unknown", "Нет прямой ссылки на организацию в Яндекс Картах"
-            with engine.begin() as db:
-                message = save_verification_result(db, job_id, bar.id, url, result, message, details=details)
+            with storage.write() as db:
+                message = save_verification_result(db, storage.job_id, bar.id, url, result, message, details=details)
             logger.info("№%d | %s", bar.id, message)
     finally:
         close_chrome_driver(driver)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]))
+    main(JobStorage.from_environment())

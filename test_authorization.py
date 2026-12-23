@@ -14,6 +14,7 @@ from starlette.routing import Mount
 import access
 import app as service
 import catalog
+from parser_storage import LOG_TAIL_BYTES, logs, screenshots
 
 
 class CatalogAuthorizationTest(unittest.TestCase):
@@ -36,7 +37,6 @@ class CatalogAuthorizationTest(unittest.TestCase):
                 stack.enter_context(patch.object(app.router, "routes", list(app.routes)))
                 app.mount("/", StaticFiles(directory=dist, html=True))
             client = stack.enter_context(TestClient(app, follow_redirects=False))
-            stack.enter_context(patch.object(service, "JOB_DATA", root / "jobs"))
             with db.begin() as connection:
                 connection.execute(service.jobs.insert().values(id=1, kind="info", status="running"))
             catalog.upsert_rows("test", "Таганская", [{"ID": 1, "name": "Тестовый бар"}], schema_ready=True)
@@ -108,17 +108,20 @@ class CatalogAuthorizationTest(unittest.TestCase):
                     self.assertEqual(client.request(method, path).status_code, 404 if path == screenshot_url else 200, path)
 
             png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-            errors = service.JOB_DATA / "1" / "result_output" / "errors"
-            errors.mkdir(parents=True)
-            temporary = errors / "error.png.tmp"
-            temporary.write_bytes(png)
             self.assertFalse(client.get(log_url).json()["has_error_screenshot"])
             self.assertEqual(client.get(screenshot_url).status_code, 404)
-            temporary.replace(errors / "error.png")
+            old_log = b"old text\n" + b"x" * LOG_TAIL_BYTES
+            recent_log = "Готово\n".encode()
+            with db.begin() as connection:
+                connection.execute(screenshots.insert().values(job_id=1, filename="error.png", content=png))
+                connection.execute(logs.insert(), [{"job_id": 1, "content": chunk} for chunk in (old_log, recent_log)])
             log = client.get(log_url).json()
             self.assertEqual(log["job"]["status"], "running")
             self.assertTrue(log["has_error_screenshot"])
             self.assertEqual(log["error_screenshots"], ["error.png"])
+            self.assertEqual(log["text"].encode(), (old_log + recent_log)[-LOG_TAIL_BYTES:])
+            self.assertTrue(log["truncated"])
+            self.assertEqual(client.get(log_url, params={"download": True}).content, old_log + recent_log)
             response = client.get(screenshot_url)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.content, png)

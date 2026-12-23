@@ -1,7 +1,6 @@
 """Задачи парсинга для основного сервиса и воркера."""
 from calendar import monthrange
 from datetime import timedelta
-import os
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Table, func, select, text
 from catalog import bars, metadata, refresh_verified_bar
@@ -66,19 +65,6 @@ def lock_job_start(db):
         db.execute(text("SELECT pg_advisory_xact_lock(831122)"))
     else:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-
-
-def require_shared_storage(root):
-    """Проверяет маркер общей папки, если она задана для развёртывания."""
-    storage_id = os.getenv("SNAQS_SHARED_STORAGE_ID")
-    if not storage_id:
-        return
-    try:
-        marker = (root / ".snaqs-storage-id").read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise RuntimeError("Общая папка Snaqs недоступна или отсутствует её маркер") from exc
-    if marker != storage_id:
-        raise RuntimeError("Маркер общей папки Snaqs не совпадает с конфигурацией")
 
 
 def worker_cutoff(db):

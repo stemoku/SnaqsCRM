@@ -1,6 +1,7 @@
 import json
-import os
-import re
+from pathlib import Path
+
+METRO_STATIONS = Path(__file__).resolve().parents[1] / "metro_stations.json"
 
 type_org_mapping = {
     'bar': 'Бар',
@@ -57,7 +58,7 @@ districts = [
 ACCEPT_BUTTON = '/ html / body / div[3] / div / div[1] / table / tbody / tr / td[2] / table / tbody / tr / td[2] / button'
 
 def get_metro_stations_by_line(line_name: str) -> list[str]:
-    with open('metro_stations.json', 'r', encoding='utf-8') as f:
+    with METRO_STATIONS.open(encoding='utf-8') as f:
         metro_stations = json.load(f)
 
     for line in metro_stations['lines']:
@@ -66,18 +67,6 @@ def get_metro_stations_by_line(line_name: str) -> list[str]:
     return []
 
 def get_metro_lines():
-    with open('metro_stations.json', 'r', encoding='utf-8') as f:
+    with METRO_STATIONS.open(encoding='utf-8') as f:
         metro_stations = json.load(f)
     return [line['name'] for line in metro_stations['lines']]
-
-def get_parsed_stations(type_org='bar'):
-    result = []
-    directory = f'links/{type_org}'
-    if not os.path.isdir(directory):
-        return result
-    suffix = re.escape(type_org_mapping.get(type_org, type_org))
-    for file in os.listdir(directory):
-        match = re.match(rf'Москва Метро (.+) {suffix}\.json$', file)
-        if match:
-            result.append(match.group(1))
-    return result

@@ -19,8 +19,6 @@ services:
       interval: 5s
       timeout: 4s
       retries: 12
-    volumes:
-      - parser_data:/data:ro
     ports: ["127.0.0.1:8000:8000"]
     environment:
       DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
@@ -41,8 +39,6 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://snaqs:${POSTGRES_PASSWORD:-snaqs_local}@db/snaqs
       INFO_REQUEST_INTERVAL: ${INFO_REQUEST_INTERVAL:-3}
-    volumes:
-      - parser_data:/data
     depends_on:
       app:
         condition: service_healthy
@@ -76,7 +72,6 @@ networks:
         - subnet: 172.30.215.0/29
 
 volumes:
-  parser_data:
   data:
   caddy_data:
   caddy_config:

@@ -5,7 +5,6 @@ import re
 import shutil
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
 from .progress import logger, reason
 
@@ -88,32 +87,26 @@ def describe_browser_page(driver):
     return f"URL вкладки: {url} | заголовок: {title} | readyState: {ready_state}"
 
 
-def save_error_screenshot(driver, stage: str, context: str, output_dir="result_output/errors", *, once=False):
+def save_error_screenshot(storage, driver, stage: str, context: str, *, once=False):
     """Сохраняет снимок вкладки при ошибке или повторно использует имеющийся."""
     if driver is None:
         return None
 
     safe_context = re.sub(r"[^\w.-]+", "_", context, flags=re.UNICODE).strip("_.") or "unknown"
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    screenshot_path = Path(output_dir) / f"{timestamp}_{stage}_{safe_context}.png"
-    temporary = screenshot_path.with_suffix(".png.tmp")
+    suffix = f"_{stage}_{safe_context}.png"
+    filename = timestamp + suffix
     try:
         if once:
-            existing = next((path for path in screenshot_path.parent.glob(f"*_{stage}_{safe_context}.png")
-                             if path.is_file()), None)
+            existing = next((name for name in storage.screenshot_names() if name.endswith(suffix)), None)
             if existing is not None:
-                return str(existing)
-        screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+                return existing
         png = driver.get_screenshot_as_png()
         if png:
-            try:
-                temporary.write_bytes(png)
-                temporary.replace(screenshot_path)
-            finally:
-                temporary.unlink(missing_ok=True)
-            logger.info("Снимок браузера при ошибке: %s", screenshot_path)
-            return str(screenshot_path)
-        logger.warning("Браузер не сохранил снимок: %s", screenshot_path)
+            storage.screenshot(filename, png)
+            logger.info("Снимок браузера при ошибке: %s", filename)
+            return filename
+        logger.warning("Браузер не сохранил снимок: %s", filename)
     except Exception as exc:
         logger.warning("Не удалось сохранить снимок браузера: %s", reason(exc))
     return None

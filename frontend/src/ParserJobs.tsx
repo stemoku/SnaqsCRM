@@ -14,7 +14,7 @@ const endpoint = "/api/parser/jobs";
 
 type RequestFn = (path:string,init?:RequestInit)=>Promise<Response>;
 type LogPage = {job:Job,text:string,truncated:boolean,counts?:Record<string,number>,findings?:VerificationFinding[],
-  failed_links?:number,failed_links_error?:string,has_error_screenshot:boolean,error_screenshots?:string[]};
+  failed_links?:number,has_error_screenshot:boolean,error_screenshots?:string[]};
 type JobAction = "cancel"|"resume"|"retry-unprocessed";
 
 function CancelJobButton({job,busy,cancel}:{job:Job,busy:boolean,cancel:()=>void}){
@@ -92,7 +92,6 @@ function JobLog({id,request,back,open,openBar,catalogRevision}:{
     </div>
     {log && <p role="status">{log.job.recheck_of===null?titles[log.job.kind]:"Перепроверка баров"} · {states[log.job.status]}{log.job.worker_name && " · "+log.job.worker_name}</p>}
     {actionError && <p role="alert">{actionError}</p>}
-    {log?.failed_links_error && <p role="alert">{log.failed_links_error}</p>}
     {log?.job.recheck_of!=null && <button onClick={()=>open(log.job.recheck_of!)}>Исходная задача № {log.job.recheck_of}</button>}
     {log?.job.error && <p>{log.job.error}</p>}
     {log?.counts && <VerificationResults jobId={id} finished={!activeStatuses.has(log.job.status)}

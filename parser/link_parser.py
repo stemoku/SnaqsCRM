@@ -1,7 +1,6 @@
 import os
 import random
 import argparse
-from pathlib import Path
 from time import monotonic, sleep
 from utils.progress import logger, reason
 
@@ -22,7 +21,7 @@ from selenium.common.exceptions import (
 
 from utils.constants import ACCEPT_BUTTON, get_metro_stations_by_line, get_metro_lines, type_org_mapping
 from utils.browser import close_chrome_driver, create_chrome_driver, open_browser_page, save_error_screenshot
-from utils.checkpoints import read_links, write_json
+from parser_storage import JobStorage
 
 STATION_ATTEMPTS = 3
 STATION_RETRY_DELAY = 2
@@ -113,7 +112,7 @@ class LinksCollector:
                 logger.warning("Список продолжает загружаться спустя %g с", timeout)
 
 
-    def run(self, city, place, type_org_ru, type_org):
+    def run(self, city, place, type_org_ru):
         self._init_driver()
         request = city + ' ' + place + ' ' + type_org_ru
         self._open_page(request)
@@ -154,12 +153,10 @@ class LinksCollector:
         else:
             logger.warning("%s | исчерпан лимит ошибок и проверок без новых ссылок (%d)", place, self.max_errors)
 
-        output = Path('links') / type_org / f'{request}.json'
-        write_json(output, {'1': [url for url in organizations_hrefs if url]})
-        logger.info("%s | сохранено ссылок: %d | %s", place, len(organizations_hrefs), output)
+        return [url for url in organizations_hrefs if url]
 
 
-def collect_station(city, station, type_org):
+def collect_station(storage, city, station, type_org):
     """Повторяет сбор на одной станции при сбое Chromium или ожидания страницы."""
     driver = None
     try:
@@ -169,7 +166,9 @@ def collect_station(city, station, type_org):
                 if driver is None:
                     logger.info("%s | запускаю Chromium", station)
                     driver = create_chrome_driver()
-                LinksCollector(driver).run(city, f"Метро {station}", type_org_mapping[type_org], type_org)
+                urls = LinksCollector(driver).run(city, f"Метро {station}", type_org_mapping[type_org])
+                storage.save_links(station, urls)
+                logger.info("%s | сохранено ссылок: %d", station, len(urls))
                 return
             except WebDriverException as exc:
                 failure = reason(exc)
@@ -183,17 +182,18 @@ def collect_station(city, station, type_org):
                     driver = None
                 sleep(delay)
     except Exception:
-        save_error_screenshot(driver, 'links', f'{type_org}_{station}')
+        save_error_screenshot(storage, driver, 'links', f'{type_org}_{station}')
         raise
     finally:
         close_chrome_driver(driver)
 
 
-def main(type_org='bar', city='Москва'):
+def main(storage, type_org='bar', city='Москва'):
     if type_org not in type_org_mapping:
         raise ValueError(f"Unknown organization type: {type_org}")
     work_items = []
     seen = set()
+    completed = storage.linked_stations()
     for line in get_metro_lines():
         if "МЦД" in line or "Троицкая" in line:
             continue
@@ -201,12 +201,7 @@ def main(type_org='bar', city='Москва'):
             if station in seen:
                 continue
             seen.add(station)
-            output = Path('links') / type_org / f'{city} Метро {station} {type_org_mapping[type_org]}.json'
-            try:
-                read_links(output)
-            except (FileNotFoundError, ValueError):
-                pass
-            else:
+            if station in completed:
                 logger.info("%s | ссылки уже сохранены", station)
                 continue
             work_items.append((line, station))
@@ -218,7 +213,7 @@ def main(type_org='bar', city='Москва'):
         started = monotonic()
         logger.info("Станция %d/%d: %s | линия: %s", idx, total, station, line)
         sleep(1)
-        collect_station(city, station, type_org)
+        collect_station(storage, city, station, type_org)
         logger.info("Завершена станция %d/%d: %s | %.1f с", idx, total, station, monotonic()-started)
 
 
@@ -227,4 +222,4 @@ if __name__ == "__main__":
     cli.add_argument("type_org", nargs="?", default=os.getenv("ORG_TYPE", "bar"), choices=type_org_mapping)
     cli.add_argument("--city", default=os.getenv("CITY", "Москва"))
     args = cli.parse_args()
-    main(args.type_org, args.city)
+    main(JobStorage.from_environment(), args.type_org, args.city)
