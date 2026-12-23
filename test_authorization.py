@@ -140,6 +140,15 @@ class CatalogAuthorizationTest(unittest.TestCase):
             self.assertEqual(client.get("/api/bars").json()["items"][0]["note"], note)
             self.assertEqual(client.patch(url + "/note", json={"note": ""}).status_code, 204)
             self.assertEqual(client.get("/api/bars").json()["items"][0]["note"], "")
+            inactive = "Не интересен"
+            self.assertIn(inactive, client.get("/api/filters").json()["status"])
+            self.assertEqual(client.patch(url + "/status", json={"status": inactive}).status_code, 204)
+            for map_view in (False, True):
+                params = {"map_view": map_view}
+                self.assertEqual(client.get("/api/bars", params=params).json()["items"], [])
+                for status in (inactive, "all"):
+                    response = client.get("/api/bars", params={**params, "status": status})
+                    self.assertEqual(response.json()["items"][0]["status"], inactive)
             self.assertEqual(client.delete(url).status_code, 204)
             self.assertEqual(client.patch(url + "/note", json={"note": note}).status_code, 404)
 

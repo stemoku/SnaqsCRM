@@ -10,10 +10,34 @@ import VectorSource from "ol/source/Vector.js";
 import Cluster from "ol/source/Cluster.js";
 import { fromLonLat } from "ol/proj.js";
 import { boundingExtent } from "ol/extent.js";
-import { Circle as CircleStyle, Fill, Stroke, Style, Text } from "ol/style.js";
+import { Circle as CircleStyle, Fill, Icon, Stroke, Style, Text } from "ol/style.js";
 import { defaults as controls } from "ol/control/defaults.js";
 import "ol/ol.css";
 import type { Bar } from "./main";
+import { BarStatus, statusStyle } from "./BarStatus";
+
+// Each sector represents one status present in the group.
+function mixedMarker(colors: string[]): Icon {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 88;
+  const ctx = canvas.getContext("2d")!;
+  ctx.scale(2,2);
+  ctx.translate(22,22);
+  ctx.beginPath();
+  ctx.arc(0,0,22,0,2*Math.PI);
+  ctx.fillStyle = "#fff";
+  ctx.fill();
+  const step = 2*Math.PI/colors.length;
+  ctx.lineWidth = 5;
+  colors.forEach((color,index)=>{
+    const start = index*step-Math.PI/2;
+    ctx.beginPath();
+    ctx.arc(0,0,17,start+0.035,start+step-0.035);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  });
+  return new Icon({img:canvas, scale:0.5});
+}
 
 function coordinates(url: string | null): [number, number] | null {
   if (!url) return null;
@@ -37,6 +61,7 @@ export default function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>v
     return position ? [{bar,position}] : [];
   }),[bars]);
   const [tileError,setTileError] = useState(false);
+  const statuses = useMemo(()=>Array.from(new Set(points.map(({bar})=>bar.status))),[points]);
 
   const [group,setGroup] = useState<Bar[]>([]);
   useEffect(()=>{
@@ -52,17 +77,25 @@ export default function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>v
     const source = new VectorSource({features});
     const clusterDistance = 52;
     const clusters = new Cluster({source, distance:clusterDistance});
-    const styles = new Map<number,Style>();
+    const styles = new Map<string,Style>();
+    const rings = new Map<string,Icon>();
     const markers = new VectorLayer({source:clusters, style:feature=>{
-      const count = feature.get("features").length;
-      let style = styles.get(count);
+      const members: Feature<Point>[] = feature.get("features");
+      const count = members.length;
+      const colors = Array.from(new Set(members.map(member=>statusStyle(member.get("bar").status).color))).sort();
+      const key = colors.join(",");
+      const styleKey = count + key;
+      let style = styles.get(styleKey);
       if (!style) {
+        if (colors.length>1 && !rings.has(key)) rings.set(key,mixedMarker(colors));
+        const label = count>1 ? String(count) : statusStyle(members[0].get("bar").status).symbol;
         style = new Style({
-          image:new CircleStyle({radius:count>1?18:9, fill:new Fill({color:"#205745"}),
+          image:rings.get(key) ?? new CircleStyle({radius:count>1?18:12, fill:new Fill({color:colors[0]}),
             stroke:new Stroke({color:"#fff",width:3})}),
-          text:count>1?new Text({text:String(count),font:"bold 14px sans-serif",fill:new Fill({color:"#fff"})}):undefined
+          text:new Text({text:label,font:count===1?"bold 16px sans-serif":count>=1000?"bold 10px sans-serif":"bold 13px sans-serif",
+            fill:new Fill({color:colors.length>1?"#20352f":"#fff"})})
         });
-        styles.set(count,style);
+        styles.set(styleKey,style);
       }
       return style;
     }});
@@ -97,12 +130,16 @@ export default function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>v
       if (event.dragging) return;
       const members = membersAt(event.pixel);
       target.style.cursor = members?"pointer":"";
-      target.title = members?.length===1 ? members[0].get("bar").name : "";
+      const bar: Bar | undefined = members?.length===1 ? members[0].get("bar") : undefined;
+      target.title = bar ? bar.name+" · "+bar.status : "";
     });
     return ()=>{map.dispose();clusters.setSource(null)};
   },[points]);
 
   return <>
+    {statuses.length>0 && <div className="map-legend" role="group" aria-label="Статусы на карте">
+      {statuses.map(status=><BarStatus key={status} status={status}/>)}
+    </div>}
     {points.length > 0 ? <div className="map-frame" onKeyDown={event=>{
       if(event.key==="Escape" && group.length){setGroup([]);container.current?.focus()}
     }}>
@@ -111,7 +148,7 @@ export default function BarMap({bars,onSelect}:{bars:Bar[],onSelect:(bar:Bar)=>v
         <div className="map-group-head"><strong>Заведения в группе · {group.length}</strong>
           <button type="button" autoFocus aria-label="Закрыть список" onClick={()=>{setGroup([]);container.current?.focus()}}>×</button></div>
         <ul>{group.map(bar=><li key={bar.id}><button type="button" onClick={()=>onSelect(bar)}>
-          {bar.name}<small>{bar.address}</small>
+          {bar.name}<small>{bar.address}</small><BarStatus status={bar.status}/>
         </button></li>)}</ul>
       </section>}
     </div> :

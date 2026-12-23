@@ -357,7 +357,7 @@ def list_bars(q: str = "", metro: str = "", category: str = "", status: str = ""
     """Возвращает страницу таблицы или всю выборку для карты с учётом фильтров."""
     clauses = [VISIBLE]
     if not status:
-        clauses.append(bars.c.status.not_in(("Перестал", "Отказался")))
+        clauses.append(bars.c.status.not_in(("Перестал", "Отказался", "Не интересен")))
     elif status != "all":
         if status not in STATUSES:
             raise HTTPException(422, "Неизвестный статус")

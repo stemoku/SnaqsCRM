@@ -13,7 +13,7 @@ from sqlalchemy import (JSON, Boolean, Column, DateTime, Float, ForeignKey, Inte
 database_url_file = os.environ.get("DATABASE_URL_FILE")
 engine = create_engine(Path(database_url_file).read_text(encoding="utf-8").strip() if database_url_file else
                        os.environ.get("DATABASE_URL", "sqlite:///snaqs.db"), pool_pre_ping=True)
-STATUSES = ("Не посещён", "Посещён", "Переговоры", "Подписан", "Перестал", "Отказался")
+STATUSES: tuple[str, ...] = ("Не посещён", "Посещён", "Переговоры", "Подписан", "Перестал", "Отказался", "Не интересен")
 metadata = MetaData()
 sources = Table("sources", metadata, Column("name", String, primary_key=True),
                 Column("metro", String, nullable=False))

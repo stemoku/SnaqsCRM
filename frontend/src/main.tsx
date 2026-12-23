@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 
 import { ParserJobs } from "./ParserJobs";
+import { BarStatus } from "./BarStatus";
 
 function MapLoadError() {
   return <div className="empty">
@@ -255,7 +256,7 @@ function App(){
         </button>
       </th><th>Телефон</th></tr></thead>
     <tbody>{result.items.map(b=><tr key={b.id}><td className="pick-cell"><input type="checkbox" aria-label={`Выбрать «${b.name}»`} checked={selected.has(b.id)} onChange={e=>selectBars([b.id],e.target.checked)}/></td><td><button className="name" onClick={()=>openBar(b)}>{b.name}</button><small>{b.address}</small></td>
-    <td>{b.status}</td><td><span className="metro">М</span> {b.metro}</td><td>{b.categories.map(x=><span className="tag" key={x}>{x}</span>)}</td>
+    <td><BarStatus status={b.status}/></td><td><span className="metro">М</span> {b.metro}</td><td>{b.categories.map(x=><span className="tag" key={x}>{x}</span>)}</td>
     <td className="score">{b.rating!==null?"★ "+b.rating.toFixed(1).replace(".",","):"—"}</td><td>{b.rating_count?.toLocaleString("ru-RU") ?? "—"}</td><td>{b.phone.join(", ") || "—"}</td></tr>)}</tbody></table></div> :
     <div className="empty">{showSelected?"Нет выбранных баров.":"Заведений с такими параметрами нет. Измените фильтры или поисковый запрос."}</div>)}
     {result && view==="table" && result.total>result.page_size && <Pagination page={page} total={Math.ceil(result.total/result.page_size)} onChange={setPage}/>}
