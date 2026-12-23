@@ -19,7 +19,7 @@ from parser_storage import LOG_TAIL_BYTES, logs, screenshots
 
 class CatalogAuthorizationTest(unittest.TestCase):
     """Проверяет доступ к каталогу на временной SQLite-базе."""
-    def test_route_permissions_and_account_lifecycle(self):
+    def test_route_permissions_and_account_lifecycle(self) -> None:
         """Проверяет маршруты для гостя и пользователя при смене пароля, выходе и отзыве доступа."""
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -46,9 +46,9 @@ class CatalogAuthorizationTest(unittest.TestCase):
             routes.extend([("GET", "/"), ("GET", "/sw.js"), ("HEAD", "/sw.js")])
             log_url = "/api/parser/jobs/1/log"
             screenshot_url = "/api/parser/jobs/1/error-screenshot"
-            temp = "Temporary-Test!Password"
-            personal = "Personal!@"
-            replacement = "Replacement-Test!Password"
+            temp = "Temporary-Test!Password0123456789"
+            personal = "Personal09"
+            replacement = "Replacement-Test!Password42"
             for invalid_user in ("ab", "test-user", "тест", "test user"):
                 with self.subTest(username=invalid_user):
                     with self.assertRaisesRegex(ValueError, "латинские буквы"):
@@ -88,7 +88,7 @@ class CatalogAuthorizationTest(unittest.TestCase):
                 else:
                     self.assertEqual(response.status_code, 403, (method, path))
             self.assertEqual(client.get("/account/password").status_code, 200)
-            for invalid_character in ("1", " ", "я", "—"):
+            for invalid_character in ("１", " ", "я", "—"):
                 with self.subTest(invalid_character=invalid_character):
                     invalid = personal + invalid_character
                     rejected = client.post("/account/password", json={"password": invalid, "confirmation": invalid},

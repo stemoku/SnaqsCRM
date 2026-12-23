@@ -17,7 +17,7 @@ from catalog import engine, metadata
 
 
 USERNAME_CHARACTERS = frozenset(ascii_letters + digits + "_")
-PASSWORD_CHARACTERS = frozenset(ascii_letters + punctuation)
+PASSWORD_CHARACTERS: frozenset[str] = frozenset(ascii_letters + digits + punctuation)
 
 accounts = Table("catalog_accounts", metadata,
                  Column("username", String(128), primary_key=True),
@@ -59,12 +59,12 @@ def grant(username, password):
         db.execute(insert(accounts).values(username=username, must_change=True, **credentials))
 
 
-def new_credentials(password):
+def new_credentials(password: str) -> dict[str, bytes]:
     """Проверяет новый пароль и возвращает свежую соль и хеш."""
     if not 10 <= len(password) <= 64:
         raise ValueError("Пароль должен содержать от 10 до 64 символов.")
     if any(character not in PASSWORD_CHARACTERS for character in password):
-        raise ValueError("Пароль может содержать только латинские буквы A–Z, a–z и знаки пунктуации ASCII.")
+        raise ValueError("Пароль может содержать только латинские буквы A–Z, a–z, цифры 0–9 и знаки пунктуации ASCII.")
     salt = secrets.token_bytes(16)
     return {"salt": salt, "digest": password_digest(password, salt)}
 
