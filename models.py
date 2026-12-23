@@ -79,3 +79,8 @@ class BarImport(BaseModel):
 class StatusChange(BaseModel):
     """Новый статус заведения для запроса PATCH."""
     status: str
+
+
+class NoteChange(BaseModel):
+    """Пустой текст очищает пометку бара."""
+    note: str = Field(max_length=2000)

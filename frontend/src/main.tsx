@@ -14,7 +14,7 @@ function MapLoadError() {
 
 const BarMap = lazy(() => import("./BarMap").catch(()=>({default:MapLoadError})));
 
-export type Bar = {id:number, created_at:string|null, updated_at:string|null, status:string, name:string, address:string, metro:string, rating:number|null,
+export type Bar = {id:number, created_at:string|null, updated_at:string|null, status:string, note:string, name:string, address:string, metro:string, rating:number|null,
   rating_count:number|null, website:string|null, ypage:string|null, phone:string[], social:string[], opening_hours:Record<string,string>, categories:string[]};
 type Result = {matching_ids:number[], items:Bar[], total:number, page_size:number};
 function formatTimestamp(value:string|null) {
@@ -76,6 +76,8 @@ function App(){
   const [error,setError] = useState("");
   const [retry,setRetry] = useState(0);
   const [detail,setDetail] = useState<Bar|null>(null);
+  const [note,setNote] = useState<string>("");
+  const noteChanged = detail !== null && note.trim() !== detail.note;
   const [saving,setSaving] = useState(false);
   const [editError,setEditError] = useState("");
   const [selected,setSelected] = useState(new Set<number>());
@@ -106,19 +108,26 @@ function App(){
     }catch{setExportError("Не удалось скачать Excel. Повторите попытку.")}
     finally{setExporting(false)}
   }
-  function openBar(bar:Bar){
+  function openBar(bar:Bar):void{
+    setNote(bar.note);
     setEditError("");setDetail(bar);
   }
-  async function editBar(bar:Bar, status?:string){
-    if(status === undefined && !window.confirm(`Удалить «${bar.name}»? Бар исчезнет из каталога. Запись сохранится в базе с пометкой об удалении.`)) return;
+  function closeBar():void{
+    if(!saving && (!noteChanged || window.confirm("Закрыть карточку без сохранения пометки?"))) setDetail(null);
+  }
+  async function editBar(bar:Bar, change:{status:string}|{note:string}|"delete"):Promise<void>{
+    if(change === "delete" && !window.confirm(`Удалить «${bar.name}»? Бар исчезнет из каталога. Запись сохранится в базе с пометкой об удалении.`)) return;
     setSaving(true);
     setEditError("");
     try {
-      const res = status === undefined
-        ? await catalogFetch("/api/bars/"+bar.id,{method:"DELETE"})
-        : await catalogFetch("/api/bars/"+bar.id+"/status",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status})});
+      const url = "/api/bars/"+bar.id;
+      const res = change === "delete"
+        ? await catalogFetch(url,{method:"DELETE"})
+        : await catalogFetch(url+("note" in change ? "/note" : "/status"),{
+            method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(change)
+          });
       if(!res.ok) throw new Error();
-      if(status===undefined) selectBars([bar.id],false);
+      if(change==="delete") selectBars([bar.id],false);
       setDetail(null);
       setRetry(n=>n+1);
     }catch{setEditError("Не удалось сохранить изменение. Повторите попытку.")}
@@ -251,7 +260,7 @@ function App(){
     <div className="empty">{showSelected?"Нет выбранных баров.":"Заведений с такими параметрами нет. Измените фильтры или поисковый запрос."}</div>)}
     {result && view==="table" && result.total>result.page_size && <Pagination page={page} total={Math.ceil(result.total/result.page_size)} onChange={setPage}/>}
     </>}
-    {detail && <dialog aria-labelledby="venue" onCancel={e=>{if(saving)e.preventDefault();else setDetail(null)}}><div className="head"><h2 id="venue">{detail.name}</h2><button disabled={saving} aria-label="Закрыть карточку" onClick={()=>setDetail(null)}>×</button></div>
+    {detail && <dialog aria-labelledby="venue" onCancel={e=>{e.preventDefault();closeBar()}}><div className="head"><h2 id="venue">{detail.name}</h2><button disabled={saving} aria-label="Закрыть карточку" onClick={closeBar}>×</button></div>
     <label className="pick"><input type="checkbox" checked={selected.has(detail.id)} onChange={e=>selectBars([detail.id],e.target.checked)}/>Выбрать бар</label>
     <p>{detail.address} · м. {detail.metro}</p><dl>
     <dt>Категории</dt><dd>{detail.categories.join(", ") || "—"}</dd><dt>Рейтинг</dt><dd>{detail.rating?.toFixed(1).replace(".",",") || "—"}</dd>
@@ -261,10 +270,18 @@ function App(){
     <dt>Часы работы</dt><dd>{Object.entries(detail.opening_hours).map(([d,h])=><div key={d}>{days[d] || d} · {h}</div>)}{!Object.keys(detail.opening_hours).length && "—"}</dd>
     <dt>Время добавления</dt><dd>{formatTimestamp(detail.created_at)}</dd>
     <dt>Последнее обновление</dt><dd>{formatTimestamp(detail.updated_at)}</dd></dl>
-    <label>Статус бара<select value={detail.status} disabled={saving || !options.status.length} onChange={e=>editBar(detail,e.target.value)}>
+    <label>Статус бара<select value={detail.status} disabled={saving || noteChanged || !options.status.length} onChange={e=>editBar(detail,{status:e.target.value})}>
       {(options.status.length?options.status:[detail.status]).map(x=><option key={x}>{x}</option>)}
     </select></label>
-    <button className="remove" disabled={saving} onClick={()=>editBar(detail)}>Удалить бар</button>
+    <label className="bar-note">Пометка
+      <textarea rows={3} maxLength={2000} value={note} disabled={saving}
+        onChange={e=>setNote(e.target.value)}/>
+    </label>
+    {noteChanged && <div className="note-actions">
+      <button disabled={saving} onClick={()=>editBar(detail,{note})}>Сохранить пометку</button>
+      <small>{note.length} / 2000</small>
+    </div>}
+    <button className="remove" disabled={saving || noteChanged} onClick={()=>editBar(detail,"delete")}>Удалить бар</button>
     {editError && <p role="alert">{editError}</p>}</dialog>}
     </main></>
 }

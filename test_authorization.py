@@ -131,8 +131,17 @@ class CatalogAuthorizationTest(unittest.TestCase):
                 self.assertEqual(client.request(method, "/account/password").status_code, 403)
             bar = client.get("/api/bars").json()["items"][0]
             url = f"/api/bars/{bar['id']}"
+            self.assertEqual(bar["note"], "")
+            note = "Позвонить в пятницу\nПосле 18:00"
+            self.assertEqual(client.patch(url + "/note", json={"note": note}).status_code, 204)
+            self.assertEqual(client.patch(url + "/note", json={"note": "а" * 2001}).status_code, 422)
             self.assertEqual(client.patch(url + "/status", json={"status": catalog.STATUSES[1]}).status_code, 204)
+            catalog.upsert_rows("test", "Таганская", [{"ID": 1, "rating": 4.5}], schema_ready=True)
+            self.assertEqual(client.get("/api/bars").json()["items"][0]["note"], note)
+            self.assertEqual(client.patch(url + "/note", json={"note": ""}).status_code, 204)
+            self.assertEqual(client.get("/api/bars").json()["items"][0]["note"], "")
             self.assertEqual(client.delete(url).status_code, 204)
+            self.assertEqual(client.patch(url + "/note", json={"note": note}).status_code, 404)
 
             old_cookie = client.cookies.get(access.SESSION_COOKIE)
             self.assertEqual(client.post("/logout", headers={"x-snaqs-action":"logout"}).status_code, 204)

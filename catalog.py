@@ -27,6 +27,7 @@ bars = Table("venues", metadata,
     Column("ypage", String), Column("rating", Float), Column("rating_count", Integer), Column("phone", JSON),
     Column("social", JSON), Column("opening_hours", JSON), Column("search_text", String, nullable=False),
     Column("status", String, nullable=False, server_default=STATUSES[0]),
+    Column("note", String, nullable=False, server_default=""),
     Column("is_deleted", Boolean, nullable=False, server_default=text("FALSE")),
     )
 categories = Table("venue_categories", metadata,
@@ -154,6 +155,8 @@ def prepare_schema(db):
             db.exec_driver_sql(f"ALTER TABLE venues ADD COLUMN {column} {timestamp_type}")
     if "rating_count" not in venue_columns:
         db.exec_driver_sql("ALTER TABLE venues ADD COLUMN rating_count INTEGER")
+    if "note" not in venue_columns:
+        db.exec_driver_sql("ALTER TABLE venues ADD COLUMN note VARCHAR NOT NULL DEFAULT ''")
     if migrate:
         migrate_venues(db)
     if "catalog_accounts" in metadata.tables:

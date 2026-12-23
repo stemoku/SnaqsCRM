@@ -64,6 +64,10 @@
 dialog {max-height:85dvh;overflow:auto;overflow-wrap:anywhere;overscroll-behavior:contain}
 dialog .head {align-items:flex-start}
 dialog .head button {flex:none}
+.bar-note {margin-top:16px}
+.bar-note textarea {display:block;width:100%;margin-top:6px;padding:10px 11px;resize:vertical;border:1px solid #becbc3;border-radius:6px;color:#243c33;font-family:inherit;font-size:16px;line-height:1.4}
+.note-actions {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+.note-actions button {background:#173c34;color:white;border-color:#173c34}
 
 @media (max-width:850px), (hover:none) {
   input, select {font-size:16px;min-height:44px}

@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
 from catalog import MAX_RATING_COUNT, STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
-from models import BarImport, CheckDecision, ImportText, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
+from models import BarImport, CheckDecision, ImportText, NoteChange, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
 
@@ -457,6 +457,16 @@ def change_status(bar_id: int, change: StatusChange):
         raise HTTPException(422, "Неизвестный статус")
     with engine.begin() as db:
         result = db.execute(update(bars).where(bars.c.id == bar_id, VISIBLE).values(status=change.status))
+        if not result.rowcount:
+            raise HTTPException(404, "Заведение недоступно")
+    return Response(status_code=204)
+
+
+@app.patch("/api/bars/{bar_id}/note", status_code=204)
+def change_note(bar_id: int, change: NoteChange) -> Response:
+    """Сохраняет общую пометку в карточке бара."""
+    with engine.begin() as db:
+        result = db.execute(update(bars).where(bars.c.id == bar_id, VISIBLE).values(note=change.note.strip()))
         if not result.rowcount:
             raise HTTPException(404, "Заведение недоступно")
     return Response(status_code=204)
