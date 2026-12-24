@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: snaqs
       POSTGRES_USER: snaqs
@@ -14,6 +15,7 @@ services:
       retries: 20
   app:
     build: .
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/login',timeout=3)"]
       interval: 5s
