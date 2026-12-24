@@ -7,6 +7,17 @@
 .bar-status > span {width:18px;text-align:center;border-radius:50%;color:white;font:bold 14px/18px sans-serif}
 .map-legend {display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .map-group .bar-status {margin-top:6px}
+.status-select {position:relative;min-width:0}
+.status-trigger,.status-options button {display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%;padding:6px 9px;min-height:42px;font-size:14px;text-align:left}
+.status-trigger {margin-top:6px;border-color:#becbc3}
+.status-trigger::after {content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 3px 3px}
+.status-trigger[aria-expanded=true]::after {transform:rotate(225deg);margin-top:5px}
+.status-options {position:absolute;z-index:5;min-width:100%;width:max-content;margin-top:4px;background:white;border:1px solid #becbc3;border-radius:9px;padding:4px;box-shadow:0 6px 20px #173c3424;max-height:min(420px,50dvh);overflow:auto;overscroll-behavior:contain}
+dialog .status-options {position:static;width:100%}
+.status-options button {border:0;min-height:44px}
+.status-options button[aria-pressed=true]::after {content:"✓";font-weight:bold;color:#173c34}
+.status-options button:hover,.status-options button:focus-visible,.status-options button[aria-pressed=true] {background:#edf2ea}
+.status-options button:focus-visible {outline:2px solid #276451;outline-offset:-2px}
 .map-group{position:absolute;z-index:1;right:12px;top:12px;width:min(300px,calc(100% - 68px));max-height:calc(100% - 52px);display:flex;flex-direction:column;background:#fff;border:1px solid #bdcbc1;border-radius:10px;box-shadow:0 4px 18px #173c3429;overflow:hidden}
 .map-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid #dde4db}
 .map-group-head button{font-size:20px;padding:3px 9px}
@@ -38,7 +49,7 @@
 .sort-heading {display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;color:inherit;font-weight:inherit;white-space:nowrap}
 .sort-heading:hover {text-decoration:underline}
 @media (min-width:851px) {
-  .tools {grid-template-columns:2fr repeat(3,minmax(0,1.2fr)) minmax(100px,1fr) minmax(100px,1fr) auto}
+  .tools {grid-template-columns:2fr repeat(2,minmax(0,1.2fr)) minmax(180px,1.2fr) minmax(100px,1fr) minmax(100px,1fr) auto}
 }
 @media (min-width:851px) and (max-width:1100px) {
   .tools {grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -88,6 +99,7 @@ dialog .head button {flex:none}
 @media (max-width:850px) {
   .wrap {padding-inline:16px}
   .tools {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tools .status-select, .tools .status-select + label {grid-column:1/-1}
   .tools > label:first-child, .rating-filter, .filter-actions {grid-column:1/-1}
   .selection {gap:8px 14px}
   .scroll {overscroll-behavior-x:contain}

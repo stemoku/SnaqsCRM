@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 
 import { ParserJobs } from "./ParserJobs";
-import { BarStatus } from "./BarStatus";
+import { BarStatus, StatusSelect } from "./BarStatus";
 
 function MapLoadError() {
   return <div className="empty">
@@ -204,9 +204,8 @@ function App(){
       {(["metro","category"] as const).map(key=><label key={key}>{key==="metro"?"Метро":"Категория"}
       <select value={filters[key]} onChange={e=>change(key,e.target.value)}><option value="">{key==="metro"?"Все станции":"Все категории"}</option>
       {options[key].map(x=><option key={x}>{x}</option>)}</select></label>)}
-      <label>Статус<select value={filters.status} onChange={e=>change("status",e.target.value)}>
-        <option value="">Активные статусы</option><option value="all">Все статусы</option>
-        {options.status.map(x=><option key={x}>{x}</option>)}</select></label>
+      <StatusSelect filter label="Статус" value={filters.status} statuses={options.status}
+        onChange={status=>change("status",status)}/>
       <label>Оценок от
         <input type="number" min="0" max="2147483647" step="1" placeholder="Любое"
           value={filters.rating_count_min} onChange={e=>change("rating_count_min",e.target.value)}/>
@@ -271,9 +270,8 @@ function App(){
     <dt>Часы работы</dt><dd>{Object.entries(detail.opening_hours).map(([d,h])=><div key={d}>{days[d] || d} · {h}</div>)}{!Object.keys(detail.opening_hours).length && "—"}</dd>
     <dt>Время добавления</dt><dd>{formatTimestamp(detail.created_at)}</dd>
     <dt>Последнее обновление</dt><dd>{formatTimestamp(detail.updated_at)}</dd></dl>
-    <label>Статус бара<select value={detail.status} disabled={saving || noteChanged || !options.status.length} onChange={e=>editBar(detail,{status:e.target.value})}>
-      {(options.status.length?options.status:[detail.status]).map(x=><option key={x}>{x}</option>)}
-    </select></label>
+    <StatusSelect label="Статус бара" value={detail.status} statuses={options.status}
+      disabled={saving || noteChanged || !options.status.length} onChange={status=>editBar(detail,{status})}/>
     <label className="bar-note">Пометка
       <textarea rows={3} maxLength={2000} value={note} disabled={saving}
         onChange={e=>setNote(e.target.value)}/>
