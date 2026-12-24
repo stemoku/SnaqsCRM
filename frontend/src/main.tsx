@@ -5,6 +5,7 @@ import "./style.css";
 
 import { ParserJobs } from "./ParserJobs";
 import { BarStatus, StatusSelect } from "./BarStatus";
+import { BulkBarEditor } from "./BulkBarEditor";
 
 function MapLoadError() {
   return <div className="empty">
@@ -36,7 +37,7 @@ function External({url,label}:{url:string|null,label?:string}) {
   return <>{url}</>;
 }
 
-async function catalogFetch(path:string, options?:RequestInit){
+async function catalogFetch(path:string, options?:RequestInit):Promise<Response>{
   const response = await fetch(path, options);
   if(response.status === 401) window.location.replace("/login");
   return response;
@@ -82,6 +83,7 @@ function App(){
   const [saving,setSaving] = useState(false);
   const [editError,setEditError] = useState("");
   const [selected,setSelected] = useState(new Set<number>());
+  const [editingIds,setEditingIds] = useState<number[]|null>(null);
   const [showSelected,setShowSelected] = useState(false);
   const selectedIds = showSelected ? selected : null;
   const [exporting,setExporting] = useState(false);
@@ -234,6 +236,7 @@ function App(){
     {error && <button onClick={()=>setRetry(retry+1)}>Повторить</button>}</div>
     <section className="selection" aria-label="Выбор баров">
       <strong aria-live="polite">Выбрано баров: {selected.size}</strong>
+      {selected.size>0 && <button className="bulk-primary" onClick={()=>setEditingIds([...selected])}>Изменить</button>}
       <button type="button" aria-pressed={showSelected} disabled={!showSelected && !selected.size}
         onClick={()=>{setResult(null);setPage(1);setShowSelected(!showSelected)}}>
         {showSelected?"Вернуться к каталогу":"Показать выбранные бары"}
@@ -243,6 +246,18 @@ function App(){
       <button disabled={!selected.size || exporting} onClick={downloadBars}>{exporting?"Подготовка Excel…":"Скачать Excel"}</button>
       {exportError && <span role="alert">{exportError}</span>}
     </section>
+    {editingIds && <BulkBarEditor ids={editingIds} statuses={options.status} request={catalogFetch}
+      onClose={()=>setEditingIds(null)}
+      onRefresh={available=>{
+        setSelected(new Set(available));
+        setEditingIds(null);
+        setRetry(n=>n+1);
+      }}
+      onSaved={deleted=>{
+        if(deleted) selectBars(editingIds,false);
+        setEditingIds(null);
+        setRetry(n=>n+1);
+      }}/>}
     {result && view==="map" && <Suspense fallback={<div className="empty" role="status">Загрузка карты…</div>}>
       <BarMap bars={result.items} onSelect={openBar}/>
     </Suspense>}

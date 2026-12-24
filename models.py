@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 
 from catalog import MAX_RATING_COUNT
 
@@ -84,3 +84,18 @@ class StatusChange(BaseModel):
 class NoteChange(BaseModel):
     """Пустой текст очищает пометку бара."""
     note: str = Field(max_length=2000)
+
+
+class BulkBarChange(BaseModel):
+    """Один набор изменений для всех выбранных заведений."""
+    model_config = ConfigDict(extra="forbid")
+    ids: list[Annotated[StrictInt, Field(gt=0)]] = Field(min_length=1)
+    status: str | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    delete: StrictBool = False
+
+    @model_validator(mode="after")
+    def require_change(self) -> "BulkBarChange":
+        if self.status is None and self.note is None and not self.delete:
+            raise ValueError("Выберите хотя бы одно изменение")
+        return self

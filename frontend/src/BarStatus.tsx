@@ -73,7 +73,7 @@ export function StatusSelect({label, value, statuses, filter, disabled, onChange
     <button id={id} ref={trigger} type="button" className="status-trigger" disabled={disabled}
       aria-expanded={open} aria-labelledby={id+"-label "+id}
       onClick={()=>setOpen(!open)}>
-      {statusLabel(value)}
+      {!filter && !value ? "Выберите статус" : statusLabel(value)}
     </button>
     {open && <div className="status-options" role="group" aria-label={label} onKeyDown={event=>{
       const buttons = event.currentTarget.querySelectorAll("button");

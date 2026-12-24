@@ -166,6 +166,31 @@ class CatalogAuthorizationTest(unittest.TestCase):
             self.assertEqual(client.delete(url).status_code, 204)
             self.assertEqual(client.patch(url + "/note", json={"note": note}).status_code, 404)
 
+            bulk = "/api/bars/selected"
+            catalog.upsert_rows("bulk", "Таганская", [
+                {"ID": i, "name": f"Бар {i}"} for i in range(27)
+            ], schema_ready=True)
+            ids = client.get("/api/bars").json()["matching_ids"]
+            self.assertEqual(len(ids), 27)
+            selected = ids[:-1]
+            for invalid in ({"ids": selected}, {"ids": [], "delete": True},
+                            {"ids": selected, "status": "?", "delete": True}):
+                self.assertEqual(client.patch(bulk, json=invalid).status_code, 422)
+            changes = {"ids": selected, "status": "Переговоры", "note": "Связаться завтра"}
+            self.assertEqual(client.patch(bulk, json=changes).status_code, 204)
+            for page in (1, 2):
+                items = client.post(bulk, params={"page": page}, json=selected).json()["items"]
+                self.assertTrue(items)
+                for item in items:
+                    self.assertEqual(item["note"], changes["note"])
+                    self.assertEqual(item["status"], changes["status"])
+            stale = {"ids": [*selected, bar["id"]], "delete": True}
+            self.assertEqual(client.patch(bulk, json=stale).status_code, 409)
+            self.assertEqual(client.patch(bulk, json={"ids": selected, "delete": True}).status_code, 204)
+            remaining = client.get("/api/bars").json()["items"]
+            self.assertEqual([item["id"] for item in remaining], [ids[-1]])
+            self.assertEqual(remaining[0]["note"], "")
+
             old_cookie = client.cookies.get(access.SESSION_COOKIE)
             self.assertEqual(client.post("/logout", headers={"x-snaqs-action":"logout"}).status_code, 204)
             self.assertEqual(client.get("/api/bars", headers={"cookie": f"{access.SESSION_COOKIE}={old_cookie}"}).status_code, 401)

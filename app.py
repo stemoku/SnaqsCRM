@@ -21,7 +21,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
 from catalog import (MAX_RATING_COUNT, STATUSES, apply_import_rows, bars, categories, entries,
                      sources, engine, lock_catalog, prepare_schema, upsert_rows)
-from models import BarImport, CheckDecision, ImportText, NoteChange, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
+from models import (BarImport, BulkBarChange, CheckDecision, ImportText, NoteChange, ParserKind,
+                    ParserRequest, ParserSchedule, RecheckRequest, StatusChange)
 
 ROOT = Path(__file__).resolve().parent
 
@@ -427,6 +428,26 @@ def selected_bars(ids: list[int], page: int = Query(1, ge=1), map_view: bool = F
             stmt = stmt.offset((page - 1) * 25).limit(25)
         return {"items": catalog_rows(db, stmt), "matching_ids": matching_ids,
                 "total": len(matching_ids), "page_size": 25}
+
+
+@app.patch("/api/bars/selected", status_code=204)
+def change_selected_bars(change: BulkBarChange) -> Response:
+    """Применяет изменения целиком или откатывает их, если часть подборки недоступна."""
+    ids = set(change.ids)
+    values: dict[str, str | bool] = {}
+    if change.status is not None:
+        if change.status not in STATUSES:
+            raise HTTPException(422, "Неизвестный статус")
+        values["status"] = change.status
+    if change.note is not None:
+        values["note"] = change.note.strip()
+    if change.delete:
+        values["is_deleted"] = True
+    with engine.begin() as db:
+        result = db.execute(update(bars).where(bars.c.id.in_(ids), VISIBLE).values(**values))
+        if result.rowcount != len(ids):
+            raise HTTPException(409, "Часть выбранных баров недоступна. Обновите подборку.")
+    return Response(status_code=204)
 
 
 @app.post("/api/bars/export")

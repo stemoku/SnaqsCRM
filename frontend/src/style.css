@@ -56,6 +56,25 @@ dialog .status-options {position:static;width:100%}
 }
 
 .selection {display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+.bulk-editor {width:min(680px,94vw)}
+.bulk-list {list-style:none;margin:18px 0 0;padding:0;max-height:min(28vh,240px);overflow:auto;overscroll-behavior:contain;border:1px solid #d9dfd6;border-radius:9px}
+.bulk-list li,.bulk-pages,.bulk-actions {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.bulk-list li {padding:10px 12px;font-size:14px;flex-wrap:wrap}
+.bulk-list li+li {border-top:1px solid #e5e9e2}
+.bulk-pages {margin-top:8px;font-size:14px}
+.bulk-row {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) 44px;align-items:start;gap:10px;margin-top:16px}
+.bulk-row .bar-note {margin:0}
+.bulk-minus {grid-column:3;grid-row:1;margin-top:21px;font-size:19px;height:42px;padding:0}
+.bulk-add {margin-top:12px}
+.bulk-actions {justify-content:flex-end;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid #d9dfd6}
+.bulk-primary {background:#173c34;border-color:#173c34;color:white}
+.bulk-danger {background:#a32c3e;border-color:#a32c3e;color:white}
+@media(max-width:560px) {
+  .bulk-row {grid-template-columns:minmax(0,1fr) 44px}
+  .bulk-minus {grid-column:2}
+  .bulk-row .bar-note,.bulk-row .status-select {grid-column:1/-1}
+  .bulk-actions button {flex:auto}
+}
 .pick {display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .pick input,.pick-cell input {width:18px;height:18px;margin:0;accent-color:#245746}
 
