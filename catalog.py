@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 import json
 import os
 import re
+from typing import Any, Iterable, NamedTuple
+from sqlalchemy.engine import Connection
 from urllib.parse import urlsplit
 from pathlib import Path
 
@@ -335,16 +337,23 @@ def upsert_rows(source, metro, rows, *, schema_ready=False, update_existing=True
             lock_catalog(db)
         else:
             prepare_schema(db)
-        return apply_import_rows(db, source, metro, rows, update_existing=update_existing)
+        return apply_import_rows(db, source, metro, rows, update_existing=update_existing).imported
 
 
-def apply_import_rows(db, source, metro, rows, *, update_existing=True):
+class ImportCounts(NamedTuple):
+    imported: int
+    added_stations: int
+
+
+def apply_import_rows(db: Connection, source: str, metro: str, rows: Iterable[dict[str, Any]], *,
+                      update_existing: bool = True, add_stations: bool = False) -> ImportCounts:
     """Записывает карточки в транзакции с уже захваченной блокировкой каталога."""
     if update_existing:
         save_source(db, source, metro, allow_metro_change=False)
     seen = set()
     station_only_bars = set()
     imported = 0
+    added_stations = 0
     for number, row in enumerate(rows, 1):
         key = str(row["ID"])
         if key in seen:
@@ -361,7 +370,16 @@ def apply_import_rows(db, source, metro, rows, *, update_existing=True):
             if bar is None and linked is not None and not linked["identity"].startswith("yandex:"):
                 bar = linked
         if not update_existing:
+            if add_stations and linked is not None and linked["identity"] != identity:
+                raise ValueError(f"Строка {number}: ID {key} уже связан с другой карточкой")
             if bar is not None:
+                if add_stations and linked is None and not bar["is_deleted"]:
+                    existing = select(entries.c.bar_id).join(sources).where(
+                        entries.c.bar_id == bar["id"], sources.c.metro == metro)
+                    if db.scalar(existing.limit(1)) is None:
+                        save_source(db, source, metro, allow_metro_change=False)
+                        db.execute(insert(entries).values(source=source, source_id=key, bar_id=bar["id"]))
+                        added_stations += 1
                 continue
             if linked is not None:
                 raise ValueError(f"Строка {number}: ID {key} уже связан с другой карточкой")
@@ -377,7 +395,7 @@ def apply_import_rows(db, source, metro, rows, *, update_existing=True):
         elif linked["id"] != bar_id:
             db.execute(update(entries).where(*link).values(bar_id=bar_id))
         imported += 1
-    return imported
+    return ImportCounts(imported, added_stations)
 
 
 if __name__ == "__main__":

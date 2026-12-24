@@ -134,6 +134,20 @@ class CatalogAuthorizationTest(unittest.TestCase):
             self.assertEqual(bar["note"], "")
             note = "Позвонить в пятницу\nПосле 18:00"
             self.assertEqual(client.patch(url + "/note", json={"note": note}).status_code, 204)
+            new_url = "/api/bars/import/new"
+            params = {"source": "first.xlsx", "metro": "Первая"}
+            card = {"ID": 1, "name": "Исходное название", "ypage": "https://yandex.ru/maps/org/bar/123456/"}
+            self.assertEqual(client.post(new_url, params=params, json=[card]).json()["imported"], 1)
+            params = {"source": "second.xlsx", "metro": "Вторая"}
+            other = {**card, "ID": 7, "name": "Подмена", "ypage": card["ypage"] + "?z=12"}
+            for expected in (1, 0):
+                result = client.post(new_url, params=params, json=[other])
+                self.assertEqual(result.json(), {"imported": 0, "added_stations": expected})
+            imported = client.get("/api/bars", params={"metro": "Вторая"}).json()["items"]
+            self.assertEqual(len(imported), 1)
+            self.assertEqual(imported[0]["name"], card["name"])
+            self.assertCountEqual(imported[0]["metros"], ["Первая", "Вторая"])
+            self.assertEqual(client.delete(f"/api/bars/{imported[0]['id']}").status_code, 204)
             self.assertEqual(client.patch(url + "/note", json={"note": "а" * 2001}).status_code, 422)
             self.assertEqual(client.patch(url + "/status", json={"status": catalog.STATUSES[1]}).status_code, 204)
             catalog.upsert_rows("test", "Таганская", [{"ID": 1, "rating": 4.5}], schema_ready=True)

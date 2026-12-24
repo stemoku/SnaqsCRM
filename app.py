@@ -19,7 +19,8 @@ from sqlalchemy import func, select, update
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from access import CatalogAccess, SESSION_COOKIE, SESSION_SECONDS, finish_change, login, logout
-from catalog import MAX_RATING_COUNT, STATUSES, bars, categories, entries, sources, engine, prepare_schema, upsert_rows
+from catalog import (MAX_RATING_COUNT, STATUSES, apply_import_rows, bars, categories, entries,
+                     sources, engine, lock_catalog, prepare_schema, upsert_rows)
 from models import BarImport, CheckDecision, ImportText, NoteChange, ParserKind, ParserRequest, ParserSchedule, RecheckRequest, StatusChange
 
 ROOT = Path(__file__).resolve().parent
@@ -399,6 +400,20 @@ def import_bars(body: Annotated[list[BarImport], Body(min_length=1)],
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"imported": count}
+
+
+@app.post("/api/bars/import/new")
+def import_new_bars(body: Annotated[list[BarImport], Body(min_length=1)],
+                    source: Annotated[ImportText, Query()], metro: Annotated[ImportText, Query()]) -> dict[str, int]:
+    """Добавляет новые заведения и станции без изменения существующих карточек."""
+    rows = (bar.model_dump(by_alias=True, exclude_unset=True, exclude_none=True) for bar in body)
+    try:
+        with engine.begin() as db:
+            lock_catalog(db)
+            counts = apply_import_rows(db, source, metro, rows, update_existing=False, add_stations=True)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"imported": counts.imported, "added_stations": counts.added_stations}
 
 
 @app.post("/api/bars/selected")
